@@ -18,69 +18,36 @@ if (!supabaseUrl || !supabaseAnonKey) {
   );
 }
 
-export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey);
 export const isSupabaseConnected: boolean = Boolean(supabaseUrl && supabaseAnonKey);
 
-// 2. MÃ SQL SCHEMA TOÀN DIỆN CHO TOÀN BỘ RẠP PHIM
-export const SUPABASE_SCHEMA_SQL = `-- Film Streaming PostgreSQL Production Schema
-create extension if not exists "pgcrypto";
-
--- Bảng 1: Danh sách Phim & Video (Hỗ trợ Soft Delete 30 ngày)
-create table if not exists public.videos (
-  id uuid primary key default gen_random_uuid(),
-  title text not null,
-  description text,
-  event_date date not null default current_date,
-  duration text default '00:15:00',
-  video_url text not null,
-  thumbnail_url text,
-  subtitle_url text,
-  tags text[] default '{}',
-  deleted_at timestamp with time zone default null,
-  created_at timestamp with time zone default now(),
-  updated_at timestamp with time zone default now()
+// Khởi tạo an toàn tránh crash ứng dụng nếu chưa khai báo .env
+export const supabase: SupabaseClient = createClient(
+  supabaseUrl || 'https://placeholder.supabase.co',
+  supabaseAnonKey || 'placeholder-anon-key',
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  }
 );
 
--- Bảng 2: Chủ đề / Thể loại phim (Strict Taxonomy)
-create table if not exists public.topics (
-  id uuid primary key default gen_random_uuid(),
-  name text unique not null,
-  created_at timestamp with time zone default now()
-);
+/**
+ * Chuyển đổi chuỗi thời lượng ("HH:MM:SS" hoặc "MM:SS") thành tổng số giây.
+ */
+export function parseDurationToSeconds(duration?: string | number | null): number {
+  if (typeof duration === 'number') return Number.isFinite(duration) ? duration : 0;
+  if (!duration || typeof duration !== 'string') return 0;
+  const parts = duration.trim().split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 1) return parts[0];
+  return 0;
+}
 
--- Bảng 3: Danh sách Phim Yêu Thích
-create table if not exists public.favorites (
-  id uuid primary key default gen_random_uuid(),
-  video_id text unique not null,
-  created_at timestamp with time zone default now()
-);
-
--- Bảng 4: Lịch sử xem phim chi tiết (Không gộp phiên)
-create table if not exists public.watch_history (
-  id uuid primary key default gen_random_uuid(),
-  video_id text not null,
-  watched_seconds integer default 0,
-  duration text default '00:00:00',
-  watched_at timestamp with time zone default now()
-);
-
--- Indexes tối ưu hiệu năng truy vấn
-create index if not exists idx_videos_created on public.videos (created_at desc);
-create index if not exists idx_videos_deleted on public.videos (deleted_at);
-create index if not exists idx_videos_tags on public.videos using gin (tags);
-create index if not exists idx_history_watched on public.watch_history (watched_at desc);
-
--- Thiết lập Row Level Security (RLS) mở quyền cho rạp phim cá nhân
-alter table public.videos enable row level security;
-alter table public.topics enable row level security;
-alter table public.favorites enable row level security;
-alter table public.watch_history enable row level security;
-
-create policy "Allow all videos" on public.videos for all using (true) with check (true);
-create policy "Allow all topics" on public.topics for all using (true) with check (true);
-create policy "Allow all favorites" on public.favorites for all using (true) with check (true);
-create policy "Allow all history" on public.watch_history for all using (true) with check (true);
-`;
+// (SQL Schema đầy đủ và Migration Google Auth nằm tại `supabase/schema.sql` và `supabase/auth_migration.sql`)
 
 // =========================================================================
 // 3. DATA ACCESS LAYER: VIDEOS (QUẢN LÝ PHIM TRỰC TIẾP TRÊN DATABASE)
@@ -291,8 +258,37 @@ export async function fetchVideoSubtitles(videoId: string): Promise<SubtitleTrac
 }
 
 /**
+ * Tải nhanh số lượng phụ đề của từng phim cho Admin Portal qua RPC `get_video_subtitle_counts()` (~1KB).
+ * Tự động fallback về `fetchAdminVideoSubtitles()` nếu DB chưa chạy migration RPC.
+ */
+export async function fetchAdminVideoSubtitleCounts(): Promise<Map<string, number>> {
+  const countsMap = new Map<string, number>();
+  if (!isSupabaseConnected) return countsMap;
+
+  try {
+    const { data, error } = await supabase.rpc('get_video_subtitle_counts');
+    if (!error && Array.isArray(data)) {
+      for (const row of data as Array<{ id: string; sub_count: number }>) {
+        countsMap.set(row.id, Number(row.sub_count) || 0);
+      }
+      return countsMap;
+    }
+
+    // Fallback nếu chưa tạo hàm RPC
+    const fallbackList = await fetchAdminVideoSubtitles();
+    for (const item of fallbackList) {
+      countsMap.set(item.id, item.subtitles?.length || (item.subtitle_url ? 1 : 0));
+    }
+    return countsMap;
+  } catch (err: any) {
+    console.warn('Lỗi khi tải số lượng phụ đề cho Admin:', err?.message);
+    return countsMap;
+  }
+}
+
+/**
  * Tải danh sách phụ đề (subtitles JSONB và subtitle_url) cho toàn bộ danh sách phim trong Admin Dev Portal.
- * Giúp Admin kiểm tra chính xác 100% số lượng phụ đề của từng phim mà không ảnh hưởng tốc độ trang chủ!
+ * Dùng làm fallback nếu DB chưa có hàm RPC `get_video_subtitle_counts`.
  */
 export async function fetchAdminVideoSubtitles(): Promise<Array<{ id: string; subtitles?: SubtitleTrack[]; subtitle_url?: string }>> {
   try {
@@ -560,14 +556,27 @@ export async function renameTopicDb(oldName: string, newName: string): Promise<v
 }
 
 // =========================================================================
-// 5. DATA ACCESS LAYER: FAVORITES / YÊU THÍCH
+// 5. DATA ACCESS LAYER: FAVORITES / YÊU THÍCH (HỖ TRỢ TÁCH BIỆT THEO USER GOOGLE)
 // =========================================================================
 
-export async function fetchFavoritesDb(): Promise<string[]> {
+export async function fetchFavoritesDb(userId?: string | null): Promise<string[]> {
+  if (!isSupabaseConnected) return [];
   try {
-    const { data, error } = await supabase
-      .from('favorites')
-      .select('video_id');
+    let query = supabase.from('favorites').select('video_id');
+    if (userId) {
+      query = query.eq('user_id', userId);
+    } else {
+      query = query.is('user_id', null);
+    }
+
+    let { data, error } = await query;
+
+    // Fallback tương thích ngược nếu bảng favorites chưa có cột user_id
+    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+      const fallback = await supabase.from('favorites').select('video_id');
+      data = fallback.data;
+      error = fallback.error;
+    }
 
     if (error || !data) return [];
     return data.map((f) => f.video_id);
@@ -576,17 +585,31 @@ export async function fetchFavoritesDb(): Promise<string[]> {
   }
 }
 
-export async function toggleFavoriteDb(videoId: string, isFav: boolean): Promise<void> {
+export async function toggleFavoriteDb(
+  videoId: string,
+  isFav: boolean,
+  userId?: string | null
+): Promise<void> {
+  if (!isSupabaseConnected) return;
   if (isFav) {
-    const { error } = await supabase
-      .from('favorites')
-      .delete()
-      .eq('video_id', videoId);
+    let query = supabase.from('favorites').delete().eq('video_id', videoId);
+    query = userId ? query.eq('user_id', userId) : query.is('user_id', null);
+
+    let { error } = await query;
+    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+      const fallback = await supabase.from('favorites').delete().eq('video_id', videoId);
+      error = fallback.error;
+    }
     if (error) console.error('Lỗi gỡ yêu thích:', error.message);
   } else {
-    const { error } = await supabase
-      .from('favorites')
-      .insert([{ video_id: videoId }]);
+    const payload: Record<string, any> = { video_id: videoId };
+    if (userId) payload.user_id = userId;
+
+    let { error } = await supabase.from('favorites').insert([payload]);
+    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+      const fallback = await supabase.from('favorites').insert([{ video_id: videoId }]);
+      error = fallback.error;
+    }
     if (error && !error.message.includes('duplicate')) {
       console.error('Lỗi thêm yêu thích:', error.message);
     }
@@ -594,15 +617,35 @@ export async function toggleFavoriteDb(videoId: string, isFav: boolean): Promise
 }
 
 // =========================================================================
-// 6. DATA ACCESS LAYER: WATCH HISTORY / LỊCH SỬ XEM
+// 6. DATA ACCESS LAYER: WATCH HISTORY / LỊCH SỬ XEM (HỖ TRỢ TÁCH BIỆT THEO USER GOOGLE)
 // =========================================================================
 
-export async function fetchWatchHistoryDb(): Promise<WatchHistoryItem[]> {
+export async function fetchWatchHistoryDb(userId?: string | null): Promise<WatchHistoryItem[]> {
+  if (!isSupabaseConnected) return [];
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('watch_history')
-      .select('*')
-      .order('watched_at', { ascending: false });
+      .select('id, video_id, watched_seconds, duration, watched_at')
+      .order('watched_at', { ascending: false })
+      .limit(100);
+
+    if (userId) {
+      query = query.eq('user_id', userId);
+    } else {
+      query = query.is('user_id', null);
+    }
+
+    let { data, error } = await query;
+
+    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+      const fallback = await supabase
+        .from('watch_history')
+        .select('id, video_id, watched_seconds, duration, watched_at')
+        .order('watched_at', { ascending: false })
+        .limit(100);
+      data = fallback.data;
+      error = fallback.error;
+    }
 
     if (error || !data) return [];
 
@@ -610,7 +653,7 @@ export async function fetchWatchHistoryDb(): Promise<WatchHistoryItem[]> {
       id: h.id,
       videoId: h.video_id,
       lastPosition: h.watched_seconds ?? 0,
-      duration: typeof h.duration === 'number' ? h.duration : 0,
+      duration: parseDurationToSeconds(h.duration),
       lastWatchedAt: new Date(h.watched_at).getTime(),
     }));
   } catch {
@@ -621,21 +664,35 @@ export async function fetchWatchHistoryDb(): Promise<WatchHistoryItem[]> {
 export async function createWatchSessionDb(
   videoId: string,
   seconds = 0,
-  duration = '00:00:00'
+  duration = '00:00:00',
+  userId?: string | null
 ): Promise<string | null> {
+  if (!isSupabaseConnected) return null;
   try {
-    const { data, error } = await supabase
+    const payload: Record<string, any> = {
+      video_id: videoId,
+      watched_seconds: Math.floor(seconds),
+      duration: duration || '00:00:00',
+      watched_at: new Date().toISOString(),
+    };
+    if (userId) payload.user_id = userId;
+
+    let { data, error } = await supabase
       .from('watch_history')
-      .insert([
-        {
-          video_id: videoId,
-          watched_seconds: Math.floor(seconds),
-          duration: duration || '00:00:00',
-          watched_at: new Date().toISOString(),
-        },
-      ])
+      .insert([payload])
       .select('id')
       .single();
+
+    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+      delete payload.user_id;
+      const fallback = await supabase
+        .from('watch_history')
+        .insert([payload])
+        .select('id')
+        .single();
+      data = fallback.data;
+      error = fallback.error;
+    }
 
     if (!error && data) return data.id;
   } catch (err: any) {
@@ -649,6 +706,7 @@ export async function updateWatchSessionProgressDb(
   sessionId: string,
   seconds: number
 ): Promise<void> {
+  if (!isSupabaseConnected) return;
   try {
     await supabase
       .from('watch_history')
@@ -662,6 +720,7 @@ export async function updateWatchSessionProgressDb(
 }
 
 export async function removeWatchHistoryItemDb(id: string): Promise<void> {
+  if (!isSupabaseConnected) return;
   const { error } = await supabase
     .from('watch_history')
     .delete()
@@ -672,11 +731,24 @@ export async function removeWatchHistoryItemDb(id: string): Promise<void> {
   }
 }
 
-export async function clearAllWatchHistoryDb(): Promise<void> {
-  const { error } = await supabase
+export async function clearAllWatchHistoryDb(userId?: string | null): Promise<void> {
+  if (!isSupabaseConnected) return;
+  let query = supabase
     .from('watch_history')
     .delete()
     .neq('video_id', '___empty___');
+
+  query = userId ? query.eq('user_id', userId) : query.is('user_id', null);
+
+  let { error } = await query;
+
+  if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+    const fallback = await supabase
+      .from('watch_history')
+      .delete()
+      .neq('video_id', '___empty___');
+    error = fallback.error;
+  }
 
   if (error) {
     console.error('Lỗi làm sạch lịch sử:', error.message);

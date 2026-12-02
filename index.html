@@ -1,9 +1,18 @@
 <!doctype html>
-<html lang="vi" class="dark">
+<html lang="vi">
 
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>
+    (function () {
+      try {
+        var mode = localStorage.getItem('film_theme_mode_v1');
+        if (mode === 'dark') document.documentElement.classList.add('dark');
+        else document.documentElement.classList.remove('dark');
+      } catch (e) {}
+    })();
+  </script>
   <title>Film Streaming</title>
   <meta name="description" content="Dành riêng cho PotterHead" />
   <meta name="robots" content="noindex, nofollow, nocache, noarchive, nosnippet" />

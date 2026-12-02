@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ToastContainer } from 'react-toastify';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { ToastContainer, toast } from 'react-toastify';
 import { Sparkles } from 'lucide-react';
 import {
   PlaylistTab,
@@ -12,7 +12,6 @@ import {
 } from './types/video';
 import {
   fetchVideos,
-  fetchVideoSubtitles,
   fetchVideoDetails,
   fetchBackgroundVideoDetails,
   getCachedVideos,
@@ -25,8 +24,16 @@ import {
   fetchWatchHistoryDb,
   createWatchSessionDb,
   updateWatchSessionProgressDb,
+  removeWatchHistoryItemDb,
   clearAllWatchHistoryDb,
 } from './lib/supabase';
+import {
+  AuthUser,
+  checkAdminAccess,
+  getInitialAuthUser,
+  signOutAccount,
+  subscribeAuthState,
+} from './lib/auth';
 import {
   addVideoTimestampBookmark,
   clearVideoProgress,
@@ -38,16 +45,35 @@ import {
 import { Header } from './components/ui/Header';
 import { YouTubeSidebar } from './components/ui/YouTubeSidebar';
 import { HomeBentoGrid } from './components/ui/HomeBentoGrid';
-import { CustomArtPlayer } from './components/player/CustomArtPlayer';
 import { VideoDetails } from './components/ui/VideoDetails';
 import { PlaylistSidebar } from './components/ui/PlaylistSidebar';
-import { AdminDevPortal } from './components/ui/AdminDevPortal';
 import { MobileBottomNav } from './components/ui/MobileBottomNav';
-import { SettingsPage, SettingsSubTab } from './components/settings/SettingsPage';
-import { CanvaThemeHome } from './components/themes/canva/CanvaThemeHome';
-import { CanvaThemeEditor } from './components/themes/canva/CanvaThemeEditor';
-import { PowerPointThemeHome } from './components/themes/powerpoint/PowerPointThemeHome';
-import { PowerPointThemeEditor } from './components/themes/powerpoint/PowerPointThemeEditor';
+import type { SettingsSubTab } from './components/settings/SettingsPage';
+
+// Lazy-load các module nặng (ArtPlayer, Settings/Admin, Canva & PowerPoint Themes)
+// giúp giảm mạnh kích thước bundle trang chủ ban đầu
+const CustomArtPlayer = lazy(() =>
+  import('./components/player/CustomArtPlayer').then((m) => ({ default: m.CustomArtPlayer }))
+);
+const SettingsPage = lazy(() =>
+  import('./components/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const CanvaThemeHome = lazy(() =>
+  import('./components/themes/canva/CanvaThemeHome').then((m) => ({ default: m.CanvaThemeHome }))
+);
+const CanvaThemeEditor = lazy(() =>
+  import('./components/themes/canva/CanvaThemeEditor').then((m) => ({ default: m.CanvaThemeEditor }))
+);
+const PowerPointThemeHome = lazy(() =>
+  import('./components/themes/powerpoint/PowerPointThemeHome').then((m) => ({
+    default: m.PowerPointThemeHome,
+  }))
+);
+const PowerPointThemeEditor = lazy(() =>
+  import('./components/themes/powerpoint/PowerPointThemeEditor').then((m) => ({
+    default: m.PowerPointThemeEditor,
+  }))
+);
 
 const THEME_STORAGE_KEY = 'film_theme_mode_v1';
 const UI_THEME_STORAGE_KEY = 'film_ui_theme_v1';
@@ -90,6 +116,72 @@ export default function App() {
   });
 
   const [isSwitchingTheme, setIsSwitchingTheme] = useState<boolean>(false);
+
+  // Đồng bộ class `dark` trên thẻ <html> để toàn bộ biến Tailwind `dark:` hoạt động chuẩn xác
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    }
+  }, [themeMode]);
+
+  // Trạng thái xác thực tài khoản qua Supabase Auth (Username + Password, không hardcode ở FE)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [adminUsername, setAdminUsername] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const verifyUserRole = async (user: AuthUser | null) => {
+      if (!isMounted) return;
+      setAuthUser(user);
+      if (!user) {
+        setIsAdmin(false);
+        setAdminUsername(null);
+        setNeedsAdminSetup(false);
+        setAuthLoading(false);
+        return;
+      }
+      const res = await checkAdminAccess(user);
+      if (!isMounted) return;
+      setIsAdmin(res.isAdmin);
+      setAdminUsername(res.username);
+      setNeedsAdminSetup(res.needsSetup);
+      setAuthLoading(false);
+    };
+
+    getInitialAuthUser().then((user) => verifyUserRole(user));
+    const unsubscribe = subscribeAuthState((user, event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+        setCurrentPage('settings');
+        setSettingsSubTab('admin');
+      }
+      verifyUserRole(user);
+    });
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOutAccount();
+      setAuthUser(null);
+      setIsAdmin(false);
+      setAdminUsername(null);
+      setNeedsAdminSetup(false);
+      setIsPasswordRecovery(false);
+      toast.info('Đã đăng xuất tài khoản.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Lỗi khi đăng xuất!');
+    }
+  }, []);
 
   // Tự động chuyển về giao diện Mặc định nếu người dùng truy cập bằng thiết bị di động (Mobile)
   useEffect(() => {
@@ -198,16 +290,29 @@ export default function App() {
     Promise.all([
       fetchVideos(),
       fetchTopicsDb(),
-      fetchFavoritesDb(),
-      fetchWatchHistoryDb(),
     ])
-      .then(([videosRes, topics, favs, history]) => {
+      .then(([videosRes, topics]) => {
         if (!isMounted) return;
         const loadedVideos = videosRes.videos || [];
-        setVideos(loadedVideos);
+        // Merge thông minh để không ghi đè mất video_url / description / subtitles đã nạp trước đó
+        setVideos((prev) => {
+          const prevMap = new Map(prev.map((v) => [v.id, v]));
+          return loadedVideos.map((fresh) => {
+            const existing = prevMap.get(fresh.id);
+            if (!existing) return fresh;
+            return {
+              ...fresh,
+              video_url: fresh.video_url || existing.video_url,
+              description: fresh.description ?? existing.description,
+              subtitle_url: fresh.subtitle_url || existing.subtitle_url,
+              subtitles:
+                fresh.subtitles && fresh.subtitles.length > 0
+                  ? fresh.subtitles
+                  : existing.subtitles,
+            };
+          });
+        });
         setCustomTopics(topics);
-        setFavoriteIds(favs);
-        setWatchHistory(history);
         setIsLoading(false);
 
         // Kiểm tra link xem video nếu có sẵn trên URL
@@ -258,6 +363,25 @@ export default function App() {
       isMounted = false;
     };
   }, []);
+
+  // Tự động đồng bộ Yêu thích & Lịch sử xem theo tài khoản Google đang đăng nhập (hoặc chế độ khách)
+  useEffect(() => {
+    if (authLoading) return;
+    let isMounted = true;
+    const uid = authUser?.id || null;
+
+    Promise.all([fetchFavoritesDb(uid), fetchWatchHistoryDb(uid)]).then(
+      ([favs, history]) => {
+        if (!isMounted) return;
+        setFavoriteIds(favs);
+        setWatchHistory(history);
+      }
+    );
+
+    return () => {
+      isMounted = false;
+    };
+  }, [authUser?.id, authLoading]);
 
   const loadedDetailIdsRef = React.useRef<Set<string>>(new Set());
 
@@ -535,11 +659,12 @@ export default function App() {
         const newSessionId = await createWatchSessionDb(
           updated.videoId,
           updated.currentTime,
-          formatSeconds(updated.duration)
+          formatSeconds(updated.duration),
+          authUser?.id || null
         );
         currentWatchSessionIdRef.current = newSessionId;
         lastSavedHistoryTimeRef.current = updated.currentTime;
-        const history = await fetchWatchHistoryDb();
+        const history = await fetchWatchHistoryDb(authUser?.id || null);
         setWatchHistory(history);
       } else {
         const timeDiff = Math.abs(updated.currentTime - lastSavedHistoryTimeRef.current);
@@ -552,7 +677,7 @@ export default function App() {
         }
       }
     },
-    []
+    [authUser?.id]
   );
 
   const handleResetProgress = useCallback((videoId: string) => {
@@ -568,22 +693,23 @@ export default function App() {
   const handleToggleFavorite = useCallback(
     async (videoId: string) => {
       const isFav = favoriteIds.includes(videoId);
-      await toggleFavoriteDb(videoId, isFav);
+      await toggleFavoriteDb(videoId, isFav, authUser?.id || null);
       setFavoriteIds((prev) =>
         isFav ? prev.filter((id) => id !== videoId) : [...prev, videoId]
       );
     },
-    [favoriteIds]
+    [favoriteIds, authUser?.id]
   );
 
-  const handleRemoveHistoryItem = useCallback((videoId: string) => {
-    setWatchHistory((prev) => prev.filter((h) => h.videoId !== videoId));
+  const handleRemoveHistoryItem = useCallback(async (historyId: string) => {
+    setWatchHistory((prev) => prev.filter((h) => h.id !== historyId));
+    await removeWatchHistoryItemDb(historyId);
   }, []);
 
   const handleClearAllHistory = useCallback(async () => {
-    await clearAllWatchHistoryDb();
+    await clearAllWatchHistoryDb(authUser?.id || null);
     setWatchHistory([]);
-  }, []);
+  }, [authUser?.id]);
 
   const handleAddTimestampBookmark = useCallback(
     (time: number, label: string) => {
@@ -645,6 +771,13 @@ export default function App() {
       }`}
     >
       {/* 1. SETTINGS DEDICATED PAGE (/settings, /settings/general, /settings/theme, /settings/admin) */}
+      <Suspense
+        fallback={
+          <div className="flex-1 flex items-center justify-center py-20">
+            <div className="w-8 h-8 border-2 border-rose-500 border-t-transparent rounded-full animate-spin" />
+          </div>
+        }
+      >
       {currentPage === 'settings' ? (
         <SettingsPage
           initialSubTab={settingsSubTab}
@@ -655,6 +788,14 @@ export default function App() {
           videos={videos}
           customTopics={customTopics}
           isLoading={isLoading}
+          authUser={authUser}
+          isAdmin={isAdmin}
+          adminUsername={adminUsername}
+          authLoading={authLoading}
+          needsAdminSetup={needsAdminSetup}
+          isPasswordRecovery={isPasswordRecovery}
+          onClearPasswordRecovery={() => setIsPasswordRecovery(false)}
+          onSignOut={handleSignOut}
           onVideoAdded={handleVideoAdded}
           onVideoUpdated={handleVideoUpdated}
           onAddTopic={handleAddTopic}
@@ -691,7 +832,7 @@ export default function App() {
               else if (videos.length > 0) handleSelectVideo(videos[0]);
             }}
           />
-        ) : (
+        ) : currentVideo ? (
           <CanvaThemeEditor
             video={currentVideo}
             seriesVideos={seriesVideos}
@@ -708,6 +849,10 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onResetProgress={handleResetProgress}
           />
+        ) : (
+          <div className="flex-1 flex items-center justify-center py-20">
+            <div className="w-8 h-8 border-2 border-purple-500 border-t-transparent rounded-full animate-spin" />
+          </div>
         )
       ) : uiTheme === 'powerpoint' ? (
         /* 3. POWERPOINT THEME VIEW */
@@ -736,7 +881,7 @@ export default function App() {
               else if (videos.length > 0) handleSelectVideo(videos[0]);
             }}
           />
-        ) : (
+        ) : currentVideo ? (
           <PowerPointThemeEditor
             video={currentVideo}
             seriesVideos={seriesVideos}
@@ -753,6 +898,10 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onResetProgress={handleResetProgress}
           />
+        ) : (
+          <div className="flex-1 flex items-center justify-center py-20">
+            <div className="w-8 h-8 border-2 border-orange-500 border-t-transparent rounded-full animate-spin" />
+          </div>
         )
       ) : (
         /* 4. DEFAULT THEME VIEW (YouTube Style) */
@@ -773,6 +922,13 @@ export default function App() {
             onSelectCategory={(cat) => {
               navigateTo(`/tags/${slugify(cat)}`);
             }}
+            authUser={authUser}
+            isAdmin={isAdmin}
+            adminUsername={adminUsername}
+            authLoading={authLoading}
+            onSignOut={handleSignOut}
+            onOpenAdmin={() => navigateTo('/settings/admin')}
+            onOpenSettings={() => navigateTo('/settings/general')}
           />
 
           <div className="flex-1 flex w-full">
@@ -920,6 +1076,7 @@ export default function App() {
           />
         </>
       )}
+      </Suspense>
 
       {/* 5. SMOOTH BLUR TRANSITION LAYER WHEN SWITCHING THEMES */}
       {isSwitchingTheme && (

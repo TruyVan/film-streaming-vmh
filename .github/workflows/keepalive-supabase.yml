@@ -1,0 +1,36 @@
+name: Keep Supabase Database Alive
+
+on:
+  schedule:
+    # Tự động chạy lúc 02:00 UTC (09:00 sáng giờ VN) mỗi 3 ngày 1 lần để tránh Supabase Free Tier đóng băng sau 7 ngày
+    - cron: '0 2 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase PostgreSQL via REST API
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Thiếu GitHub Secrets: VITE_SUPABASE_URL hoặc VITE_SUPABASE_ANON_KEY"
+            exit 1
+          fi
+
+          HTTP_CODE=$(curl -sS -o /tmp/supabase_ping.json -w "%{http_code}" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "${SUPABASE_URL%/}/rest/v1/videos?select=id&limit=1")
+
+          echo "Supabase HTTP Status: $HTTP_CODE"
+          cat /tmp/supabase_ping.json
+          echo ""
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Ping Supabase thất bại!"
+            exit 1
+          fi
+          echo "Supabase đang hoạt động bình thường — đã reset bộ đếm 7 ngày."

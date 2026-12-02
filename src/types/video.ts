@@ -15,6 +15,7 @@ export interface Video {
   thumbnail_url?: string | null;
   subtitle_url?: string | null;
   subtitles?: SubtitleTrack[]; // <-- Danh sách đa phụ đề
+  subtitle_count?: number;     // <-- Số lượng phụ đề nhẹ (dùng cho Admin list)
   tags?: string[];
   sort_order?: number;
   deleted_at?: string | null;

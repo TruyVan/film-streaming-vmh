@@ -25,11 +25,25 @@ import {
   RefreshCw,
   FolderPlus,
   Search,
+  LogOut,
+  ShieldCheck,
+  ShieldAlert,
+  Loader2,
   Eye,
   EyeOff,
+  User as UserIcon,
+  Mail,
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { NewVideoInput, SubtitleTrack, ThemeMode, UpdateVideoInput, Video } from '../../types/video';
+import {
+  AuthUser,
+  changePasswordWithVerify,
+  getAccessToken,
+  requestPasswordReset,
+  signInWithUsernamePassword,
+  updateUserPassword,
+} from '../../lib/auth';
 import {
   createVideoRecord,
   hardDeleteVideoRecord,
@@ -39,7 +53,7 @@ import {
   updateVideoSortOrders,
   setCachedVideos,
   fetchVideoDetails,
-  fetchAdminVideoSubtitles,
+  fetchAdminVideoSubtitleCounts,
 } from '../../lib/supabase';
 
 interface AdminDevPortalProps {
@@ -48,6 +62,14 @@ interface AdminDevPortalProps {
   customTopics: string[];
   isLoading?: boolean;
   hideHeader?: boolean;
+  authUser: AuthUser | null;
+  isAdmin: boolean;
+  adminUsername?: string | null;
+  authLoading: boolean;
+  needsAdminSetup?: boolean;
+  isPasswordRecovery?: boolean;
+  onClearPasswordRecovery?: () => void;
+  onSignOut: () => Promise<void> | void;
   onVideoAdded: (video: Video) => void;
   onVideoUpdated: (video: Video) => void;
   onAddTopic?: (topic: string) => Promise<void> | void;
@@ -57,7 +79,6 @@ interface AdminDevPortalProps {
   onGoHome: () => void;
 }
 
-const ADMIN_PASSCODE = 'admin2026';
 const VOD_BASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_ORACLE_VOD_BASE_URL) ||
   'https://158.101.153.49.sslip.io';
@@ -129,6 +150,14 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
   customTopics,
   isLoading = false,
   hideHeader = false,
+  authUser,
+  isAdmin,
+  adminUsername = null,
+  authLoading,
+  needsAdminSetup = false,
+  isPasswordRecovery = false,
+  onClearPasswordRecovery,
+  onSignOut,
   onVideoAdded,
   onVideoUpdated,
   onAddTopic,
@@ -139,10 +168,32 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
 }) => {
   const isLight = themeMode === 'light';
 
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [passcode, setPasscode] = useState<string>('');
-  const [showPasscode, setShowPasscode] = useState<boolean>(false);
+  // Form Đăng nhập (Username/Email + Password - hoàn toàn xác thực qua Supabase Auth)
+  const [authView, setAuthView] = useState<'login' | 'forgot'>('login');
+  const [loginIdentifier, setLoginIdentifier] = useState<string>('');
+  const [loginPassword, setLoginPassword] = useState<string>('');
+  const [showLoginPassword, setShowLoginPassword] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>('');
+  const [isAuthSubmitting, setIsAuthSubmitting] = useState<boolean>(false);
+
+  // Form Quên mật khẩu
+  const [forgotIdentifier, setForgotIdentifier] = useState<string>('');
+  const [forgotSuccessMsg, setForgotSuccessMsg] = useState<string>('');
+
+  // Form Đặt lại mật khẩu mới (sau khi bấm link từ Email khôi phục)
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState<string>('');
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState<string>('');
+  const [showRecoveryPassword, setShowRecoveryPassword] = useState<boolean>(false);
+
+  // Panel Đổi mật khẩu khi đã đăng nhập Admin
+  const [showChangePasswordPanel, setShowChangePasswordPanel] = useState<boolean>(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState<string>('');
+  const [newPasswordInput, setNewPasswordInput] = useState<string>('');
+  const [confirmNewPasswordInput, setConfirmNewPasswordInput] = useState<string>('');
+  const [showChangePasswordFields, setShowChangePasswordFields] = useState<boolean>(false);
+  const [isChangingPassword, setIsChangingPassword] = useState<boolean>(false);
+
+  const [subtitleCountsMap, setSubtitleCountsMap] = useState<Record<string, number>>({});
 
   const [activeTab, setActiveTab] = useState<'list' | 'add' | 'edit' | 'categories'>('list');
   const [listFilter, setListFilter] = useState<'active' | 'trash'>('active');
@@ -221,44 +272,113 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
 
   const currentDisplayList = listFilter === 'active' ? activeVideos : trashedVideos;
 
-  const handleVerifyPasscode = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passcode.trim() === ADMIN_PASSCODE) {
-      setIsAuthenticated(true);
-      setAuthError('');
-      toast.success('Mở khóa Quản trị viên thành công!');
-    } else {
-      setAuthError('Mã PIN không đúng. Vui lòng thử lại!');
-      toast.error('Mã PIN không chính xác!');
+    setAuthError('');
+    setIsAuthSubmitting(true);
+    try {
+      await signInWithUsernamePassword(loginIdentifier, loginPassword);
+      setLoginPassword('');
+      toast.success('Đăng nhập thành công!');
+    } catch (err: any) {
+      const msg = err?.message || 'Tên đăng nhập hoặc mật khẩu không chính xác!';
+      setAuthError(msg);
+      toast.error(msg);
+    } finally {
+      setIsAuthSubmitting(false);
     }
   };
 
-  // Tự động nạp thông tin phụ đề đầy đủ cho danh sách phim Admin khi mở khóa
-  // Nhờ đó bảng danh sách phim hiển thị chuẩn xác 100% số lượng phụ đề (ví dụ "2 phụ đề", "3 phụ đề")
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setForgotSuccessMsg('');
+    setIsAuthSubmitting(true);
+    try {
+      const { maskedEmail } = await requestPasswordReset(forgotIdentifier);
+      const msg = maskedEmail
+        ? `Liên kết đặt lại mật khẩu đã được gửi tới email ${maskedEmail}. Vui lòng kiểm tra hộp thư (kể cả Spam) và bấm vào liên kết để tạo mật khẩu mới.`
+        : 'Nếu tài khoản hợp lệ, liên kết đặt lại mật khẩu đã được gửi tới email đã cấu hình. Vui lòng kiểm tra hộp thư (kể cả Spam).';
+      setForgotSuccessMsg(msg);
+      toast.success('Đã gửi yêu cầu khôi phục mật khẩu!');
+    } catch (err: any) {
+      const msg = err?.message || 'Không thể gửi email đặt lại mật khẩu!';
+      setAuthError(msg);
+      toast.error(msg);
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
+
+  const handleRecoveryResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (recoveryNewPassword.length < 6) {
+      setAuthError('Mật khẩu mới phải có ít nhất 6 ký tự.');
+      return;
+    }
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      setAuthError('Mật khẩu xác nhận không khớp!');
+      return;
+    }
+    setIsAuthSubmitting(true);
+    try {
+      await updateUserPassword(recoveryNewPassword);
+      setRecoveryNewPassword('');
+      setRecoveryConfirmPassword('');
+      onClearPasswordRecovery?.();
+      toast.success('Đã đặt lại mật khẩu mới thành công!');
+    } catch (err: any) {
+      const msg = err?.message || 'Không thể đặt lại mật khẩu!';
+      setAuthError(msg);
+      toast.error(msg);
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
+
+  const handleChangePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authUser) return;
+    if (newPasswordInput.length < 6) {
+      toast.error('Mật khẩu mới phải có ít nhất 6 ký tự.');
+      return;
+    }
+    if (newPasswordInput !== confirmNewPasswordInput) {
+      toast.error('Mật khẩu xác nhận không khớp!');
+      return;
+    }
+    setIsChangingPassword(true);
+    try {
+      await changePasswordWithVerify(authUser.email, currentPasswordInput, newPasswordInput);
+      setCurrentPasswordInput('');
+      setNewPasswordInput('');
+      setConfirmNewPasswordInput('');
+      setShowChangePasswordPanel(false);
+      toast.success('Đã đổi mật khẩu quản trị thành công!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Không thể đổi mật khẩu!');
+    } finally {
+      setIsChangingPassword(false);
+    }
+  };
+
+  // Tự động nạp số lượng phụ đề siêu nhẹ (~1KB qua RPC) cho bảng danh sách phim Admin
   useEffect(() => {
-    if (!isAuthenticated) return;
-    fetchAdminVideoSubtitles().then((subList) => {
-      if (!subList || subList.length === 0) return;
-      const subMap = new Map(subList.map((item) => [item.id, item]));
-      const updated = videos.map((v) => {
-        const match = subMap.get(v.id);
-        if (!match) return v;
-        const nextSubs = match.subtitles && match.subtitles.length > 0 ? match.subtitles : v.subtitles;
-        return {
-          ...v,
-          subtitles: nextSubs,
-          subtitle_url: match.subtitle_url || v.subtitle_url,
-        };
+    if (!isAdmin || videos.length === 0) return;
+    let isMounted = true;
+    fetchAdminVideoSubtitleCounts().then((countsMap) => {
+      if (!isMounted || countsMap.size === 0) return;
+      const record: Record<string, number> = {};
+      countsMap.forEach((val, key) => {
+        record[key] = val;
       });
-      const hasChanges = updated.some(
-        (v, idx) => (v.subtitles?.length || 0) !== (videos[idx]?.subtitles?.length || 0)
-      );
-      if (hasChanges) {
-        setCachedVideos(updated);
-        onVideosReordered?.(updated);
-      }
+      setSubtitleCountsMap(record);
     });
-  }, [isAuthenticated]);
+    return () => {
+      isMounted = false;
+    };
+  }, [isAdmin, videos.length]);
 
   // ==============================================================
   // THUẬT TOÁN TRÍCH XUẤT ẢNH BÌA THÔNG MINH (CHỐNG MÀN HÌNH ĐEN)
@@ -489,7 +609,7 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
     };
   };
 
-  const handleVideoFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleVideoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -515,6 +635,9 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
     setUploadProgress(0);
     setUploadStatusText(`Đang tải lên: ${cleanName}...`);
 
+    // Đính kèm Supabase Admin JWT để Nginx auth_request trên Oracle VPS xác thực trước khi ghi đĩa
+    const accessToken = await getAccessToken();
+
     const xhr = new XMLHttpRequest();
     activeXhrRef.current = xhr;
     const startTime = Date.now();
@@ -537,6 +660,9 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
         setUploadProgress(100);
         setUploadStatusText('Upload thành công 100%!');
         toast.success(`Đã nạp phim "${cleanName}" lên VPS thành công!`);
+      } else if (xhr.status === 401 || xhr.status === 403) {
+        toast.error(`VPS từ chối upload (HTTP ${xhr.status}): Phiên quản trị không hợp lệ hoặc đã hết hạn!`);
+        setUploadProgress(null);
       } else {
         toast.error(`Lỗi nạp file lên VPS (HTTP ${xhr.status})`);
         setUploadProgress(null);
@@ -551,6 +677,9 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
     };
 
     xhr.open('PUT', targetUrl, true);
+    if (accessToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    }
     xhr.send(file);
   };
 
@@ -777,10 +906,14 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
           } catch {}
         }
 
-        // 1. GỬI LỆNH XÓA FILE VẬT LÝ TRÊN Ổ CỨNG VPS ORACLE QUA WEBDAV
+        // 1. GỬI LỆNH XÓA FILE VẬT LÝ TRÊN Ổ CỨNG VPS ORACLE QUA WEBDAV (CÓ KÈM ADMIN JWT)
         if (v && v.video_url && (v.video_url.includes('sslip.io') || v.video_url.includes(VOD_BASE_URL))) {
           try {
-            await fetch(v.video_url, { method: 'DELETE' });
+            const accessToken = await getAccessToken();
+            await fetch(v.video_url, {
+              method: 'DELETE',
+              headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+            });
             console.log(`Đã xóa sạch file trên ổ cứng VPS: ${v.video_url}`);
           } catch (err) {
             console.warn('Không thể xóa file vật lý trên VPS (có thể file không tồn tại):', err);
@@ -1238,8 +1371,23 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
 
       {/* Main Container */}
       <div className="w-full flex-1 px-4 sm:px-8 py-6">
-        {!isAuthenticated ? (
-          /* MÀN HÌNH KHÓA PIN */
+        {authLoading ? (
+          /* ĐANG XÁC THỰC PHIÊN SUPABASE AUTH */
+          <div
+            className={`max-w-md mx-auto my-12 p-8 rounded-2xl border shadow-xl text-center space-y-3 ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900'
+                : 'bg-[#141418] border-white/10 text-white'
+            }`}
+          >
+            <Loader2 className="w-8 h-8 animate-spin text-rose-500 mx-auto" />
+            <p className="text-sm font-semibold">Đang xác thực phiên quản trị...</p>
+            <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+              Đang kiểm tra trạng thái đăng nhập trên Supabase.
+            </p>
+          </div>
+        ) : isPasswordRecovery ? (
+          /* MÀN HÌNH ĐẶT LẠI MẬT KHẨU MỚI (TỪ LINK EMAIL KHÔI PHỤC) */
           <div
             className={`max-w-md mx-auto my-12 p-6 sm:p-8 rounded-2xl border shadow-xl transition-colors ${
               isLight
@@ -1248,79 +1396,494 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
             }`}
           >
             <div className="text-center space-y-2 mb-6">
-              <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-rose-500 flex items-center justify-center mx-auto">
-                <Lock className="w-6 h-6" />
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto">
+                <KeyRound className="w-6 h-6" />
               </div>
-              <h2 className="text-lg font-bold">Bảo Mật Quyền Quản Trị</h2>
+              <h2 className="text-lg font-bold">Đặt Lại Mật Khẩu Mới</h2>
               <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
-                Nhập mã PIN kỹ thuật để truy cập trung tâm quản lý rạp phim.
+                Liên kết khôi phục hợp lệ. Hãy nhập mật khẩu mới cho tài khoản quản trị của bạn.
               </p>
             </div>
 
-            <form onSubmit={handleVerifyPasscode} className="space-y-4">
+            <form onSubmit={handleRecoveryResetSubmit} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-rose-500" />
-                  <span>Mã PIN:</span>
-                </label>
+                <label className="block text-xs font-semibold">Mật khẩu mới (tối thiểu 6 ký tự):</label>
                 <div className="relative">
                   <input
-                    type={showPasscode ? 'text' : 'password'}
-                    value={passcode}
+                    type={showRecoveryPassword ? 'text' : 'password'}
+                    value={recoveryNewPassword}
                     onChange={(e) => {
-                      setPasscode(e.target.value);
+                      setRecoveryNewPassword(e.target.value);
                       setAuthError('');
                     }}
-                    placeholder="Nhập mã PIN..."
+                    placeholder="Nhập mật khẩu mới..."
+                    required
+                    minLength={6}
+                    autoFocus
                     className={`w-full pl-4 pr-11 py-2.5 rounded-xl border text-sm focus:outline-none transition-colors ${
                       isLight
                         ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
                         : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
                     }`}
-                    autoFocus
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPasscode((prev) => !prev)}
-                    className={`absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md transition-colors cursor-pointer ${
-                      isLight
-                        ? 'text-slate-400 hover:text-slate-700'
-                        : 'text-zinc-400 hover:text-zinc-100'
-                    }`}
-                    aria-label={showPasscode ? 'Ẩn mã PIN' : 'Xem mã PIN'}
-                    title={showPasscode ? 'Ẩn mã PIN' : 'Xem mã PIN'}
+                    onClick={() => setShowRecoveryPassword((prev) => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-100 cursor-pointer"
+                    aria-label={showRecoveryPassword ? 'Ẩn mật khẩu' : 'Xem mật khẩu'}
                   >
-                    {showPasscode ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
+                    {showRecoveryPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                {authError && <p className="text-xs text-rose-500 pt-1">{authError}</p>}
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold">Xác nhận mật khẩu mới:</label>
+                <input
+                  type={showRecoveryPassword ? 'text' : 'password'}
+                  value={recoveryConfirmPassword}
+                  onChange={(e) => {
+                    setRecoveryConfirmPassword(e.target.value);
+                    setAuthError('');
+                  }}
+                  placeholder="Nhập lại mật khẩu mới..."
+                  required
+                  minLength={6}
+                  className={`w-full px-4 py-2.5 rounded-xl border text-sm focus:outline-none transition-colors ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                      : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                  }`}
+                />
+              </div>
+
+              {authError && <p className="text-xs text-rose-500">{authError}</p>}
+
+              <div className="pt-2 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={onGoHome}
+                  onClick={() => onClearPasswordRecovery?.()}
                   className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
-                    isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-700' : 'bg-white/10 hover:bg-white/15 text-white'
+                    isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-700' : 'bg-white/10 hover:bg-white/15 text-zinc-200'
                   }`}
                 >
-                  Quay lại
+                  Hủy
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer shadow-md"
+                  disabled={isAuthSubmitting}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer shadow-md disabled:opacity-60 inline-flex items-center gap-1.5"
                 >
-                  Mở khóa
+                  {isAuthSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Lưu mật khẩu mới</span>
                 </button>
               </div>
             </form>
           </div>
+        ) : !authUser ? (
+          /* MÀN HÌNH ĐĂNG NHẬP USERNAME + PASSWORD / QUÊN MẬT KHẨU (SUPABASE AUTH) */
+          <div
+            className={`max-w-md mx-auto my-12 p-6 sm:p-8 rounded-2xl border shadow-xl transition-colors ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900 shadow-slate-200/50'
+                : 'bg-[#141418] border-white/10 text-white shadow-black/40'
+            }`}
+          >
+            {authView === 'login' ? (
+              <>
+                <div className="text-center space-y-2 mb-6">
+                  <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-rose-500 flex items-center justify-center mx-auto">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <h2 className="text-lg font-bold">Đăng Nhập Quản Trị Viên</h2>
+                  <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+                    Xác thực trực tiếp qua <strong>Supabase Auth</strong> & PostgreSQL RLS.
+                  </p>
+                </div>
+
+                <form onSubmit={handleLoginSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold flex items-center gap-1.5">
+                      <UserIcon className="w-3.5 h-3.5 text-rose-500" />
+                      <span>Tên đăng nhập (Username hoặc Email):</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={loginIdentifier}
+                      onChange={(e) => {
+                        setLoginIdentifier(e.target.value);
+                        setAuthError('');
+                      }}
+                      placeholder="Nhập username hoặc email..."
+                      autoComplete="username"
+                      autoFocus
+                      required
+                      className={`w-full px-4 py-2.5 rounded-xl border text-sm focus:outline-none transition-colors ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                          : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-rose-500" />
+                        <span>Mật khẩu:</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthView('forgot');
+                          setForgotIdentifier(loginIdentifier);
+                          setAuthError('');
+                          setForgotSuccessMsg('');
+                        }}
+                        className="text-[11px] font-semibold text-rose-500 hover:text-rose-400 cursor-pointer"
+                      >
+                        Quên mật khẩu?
+                      </button>
+                    </div>
+
+                    <div className="relative">
+                      <input
+                        type={showLoginPassword ? 'text' : 'password'}
+                        value={loginPassword}
+                        onChange={(e) => {
+                          setLoginPassword(e.target.value);
+                          setAuthError('');
+                        }}
+                        placeholder="Nhập mật khẩu..."
+                        autoComplete="current-password"
+                        required
+                        className={`w-full pl-4 pr-11 py-2.5 rounded-xl border text-sm focus:outline-none transition-colors ${
+                          isLight
+                            ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                            : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPassword((prev) => !prev)}
+                        className={`absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md transition-colors cursor-pointer ${
+                          isLight
+                            ? 'text-slate-400 hover:text-slate-700'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                        aria-label={showLoginPassword ? 'Ẩn mật khẩu' : 'Xem mật khẩu'}
+                        title={showLoginPassword ? 'Ẩn mật khẩu' : 'Xem mật khẩu'}
+                      >
+                        {showLoginPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {authError && <p className="text-xs text-rose-500">{authError}</p>}
+
+                  <div className="pt-2 flex items-center justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={onGoHome}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                        isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-700' : 'bg-white/10 hover:bg-white/15 text-white'
+                      }`}
+                    >
+                      Quay lại
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isAuthSubmitting}
+                      className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer shadow-md disabled:opacity-60 inline-flex items-center gap-1.5"
+                    >
+                      {isAuthSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Đăng nhập</span>
+                    </button>
+                  </div>
+                </form>
+              </>
+            ) : (
+              /* FORM QUÊN MẬT KHẨU -> GỬI LINK VỀ EMAIL ĐÃ CẤU HÌNH TRÊN SUPABASE */
+              <>
+                <div className="text-center space-y-2 mb-6">
+                  <div className="w-12 h-12 rounded-2xl bg-blue-500/15 text-blue-500 flex items-center justify-center mx-auto">
+                    <Mail className="w-6 h-6" />
+                  </div>
+                  <h2 className="text-lg font-bold">Khôi Phục Mật Khẩu</h2>
+                  <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+                    Nhập <strong>Username</strong> (hoặc Email). Supabase sẽ gửi liên kết đặt lại mật khẩu 1 lần về hộp thư email bạn đã cấu hình.
+                  </p>
+                </div>
+
+                <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold flex items-center gap-1.5">
+                      <UserIcon className="w-3.5 h-3.5 text-blue-500" />
+                      <span>Tên đăng nhập hoặc Email:</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={forgotIdentifier}
+                      onChange={(e) => {
+                        setForgotIdentifier(e.target.value);
+                        setAuthError('');
+                      }}
+                      placeholder="Nhập username hoặc email..."
+                      autoFocus
+                      required
+                      className={`w-full px-4 py-2.5 rounded-xl border text-sm focus:outline-none transition-colors ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-blue-500'
+                          : 'bg-[#1a1a20] border-white/15 text-white focus:border-blue-500'
+                      }`}
+                    />
+                  </div>
+
+                  {authError && <p className="text-xs text-rose-500">{authError}</p>}
+
+                  {forgotSuccessMsg && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                        isLight
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                      }`}
+                    >
+                      {forgotSuccessMsg}
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthView('login');
+                        setAuthError('');
+                        setForgotSuccessMsg('');
+                      }}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                        isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-700' : 'bg-white/10 hover:bg-white/15 text-white'
+                      }`}
+                    >
+                      ← Quay lại đăng nhập
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isAuthSubmitting}
+                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shadow-md disabled:opacity-60 inline-flex items-center gap-1.5"
+                    >
+                      {isAuthSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Gửi email khôi phục</span>
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+          </div>
+        ) : !isAdmin ? (
+          /* ĐÃ ĐĂNG NHẬP NHƯNG CHƯA CÓ TRONG BẢNG public.admin_users */
+          <div
+            className={`max-w-lg mx-auto my-12 p-6 sm:p-8 rounded-2xl border shadow-xl space-y-5 transition-colors ${
+              isLight
+                ? 'bg-white border-slate-200 text-slate-900 shadow-slate-200/50'
+                : 'bg-[#141418] border-white/10 text-white shadow-black/40'
+            }`}
+          >
+            <div className="text-center space-y-2.5">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center mx-auto">
+                <ShieldAlert className="w-6 h-6" />
+              </div>
+              <h2 className="text-lg font-bold">Tài Khoản Chưa Được Cấp Quyền Quản Trị</h2>
+              <p className={`text-xs leading-relaxed ${isLight ? 'text-slate-600' : 'text-zinc-400'}`}>
+                Tài khoản <code className="font-mono text-rose-500">{authUser.email}</code> chưa có trong bảng <code className="font-mono text-rose-500">public.admin_users</code> trên Supabase.
+              </p>
+            </div>
+
+            {needsAdminSetup && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                  isLight
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                }`}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span>Cần chạy SQL Migration trên Supabase:</span>
+                </div>
+                <p className="opacity-90 leading-relaxed">
+                  Mở <strong>Supabase Dashboard → SQL Editor</strong>, chạy file <code className="font-mono font-bold">supabase/auth_migration.sql</code> rồi thêm bản ghi cho email <code className="font-mono font-bold">{authUser.email}</code> vào bảng <code className="font-mono font-bold">public.admin_users</code>.
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={onGoHome}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                  isLight ? 'bg-slate-100 hover:bg-slate-200 text-slate-700' : 'bg-white/10 hover:bg-white/15 text-zinc-200'
+                }`}
+              >
+                Về trang chủ
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSignOut();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 shadow-sm"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="w-full space-y-6">
+            {/* Thanh thông tin Quản trị viên + Đổi mật khẩu + Đăng xuất */}
+            <div
+              className={`p-3.5 sm:px-4 rounded-2xl border space-y-3 ${
+                isLight ? 'bg-white border-slate-200 shadow-2xs' : 'bg-[#141418] border-white/10'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-500 text-xs font-bold flex items-center justify-center shrink-0">
+                    {(adminUsername || authUser.name).charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold truncate">
+                      {adminUsername || authUser.name}
+                    </span>
+                    <span className="text-[11px] opacity-65 font-mono truncate hidden sm:inline">
+                      ({authUser.email})
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Admin Supabase</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowChangePasswordPanel((prev) => !prev)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      showChangePasswordPanel
+                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                        : isLight
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        : 'bg-white/5 hover:bg-white/10 text-zinc-300'
+                    }`}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Đổi mật khẩu</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onSignOut();
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isLight
+                        ? 'bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700'
+                        : 'bg-white/5 hover:bg-rose-500/20 hover:text-rose-400 text-zinc-300'
+                    }`}
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Đăng xuất</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Panel Đổi Mật Khẩu Inline */}
+              {showChangePasswordPanel && (
+                <form
+                  onSubmit={handleChangePasswordSubmit}
+                  className={`pt-3 mt-1 border-t grid grid-cols-1 md:grid-cols-4 gap-3 items-end ${
+                    isLight ? 'border-slate-200' : 'border-white/10'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold opacity-80">Mật khẩu hiện tại:</label>
+                    <input
+                      type={showChangePasswordFields ? 'text' : 'password'}
+                      value={currentPasswordInput}
+                      onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                      placeholder="Nhập mật khẩu cũ..."
+                      required
+                      className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                          : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                      }`}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold opacity-80">Mật khẩu mới (≥ 6 ký tự):</label>
+                    <input
+                      type={showChangePasswordFields ? 'text' : 'password'}
+                      value={newPasswordInput}
+                      onChange={(e) => setNewPasswordInput(e.target.value)}
+                      placeholder="Nhập mật khẩu mới..."
+                      required
+                      minLength={6}
+                      className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                          : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                      }`}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold opacity-80">Xác nhận mật khẩu mới:</label>
+                    <input
+                      type={showChangePasswordFields ? 'text' : 'password'}
+                      value={confirmNewPasswordInput}
+                      onChange={(e) => setConfirmNewPasswordInput(e.target.value)}
+                      placeholder="Nhập lại mật khẩu mới..."
+                      required
+                      minLength={6}
+                      className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
+                        isLight
+                          ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                          : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                      }`}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowChangePasswordFields((prev) => !prev)}
+                      title={showChangePasswordFields ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className={`p-2 rounded-xl border cursor-pointer transition-colors ${
+                        isLight
+                          ? 'bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900'
+                          : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {showChangePasswordFields ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isChangingPassword}
+                      className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                    >
+                      {isChangingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Cập nhật</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
             {/* Tab điều hướng */}
             <div
               className={`p-1.5 rounded-2xl border flex items-center gap-1.5 transition-colors ${
@@ -1632,7 +2195,10 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                     ) : (
                       paginatedDisplayList.map((video) => {
                         const isSelected = selectedIds.includes(video.id);
-                        const subCount = video.subtitles?.length || (video.subtitle_url ? 1 : 0);
+                        const subCount =
+                          subtitleCountsMap[video.id] ??
+                          video.subtitles?.length ??
+                          (video.subtitle_url ? 1 : 0);
 
                         return (
                           <div

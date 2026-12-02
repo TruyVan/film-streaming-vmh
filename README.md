@@ -77,14 +77,19 @@ film-streaming-vmh/
 │   ├── layout.tsx                   # Root layout định nghĩa phông nền, metadata và ngôn ngữ tiếng Việt
 │   └── page.tsx                     # Route chính chuyển hướng hiển thị App component
 │
+├── api/
+│   └── keepalive.ts                 # Vercel Serverless Endpoint giữ Supabase Free Tier không bị đóng băng
+├── .github/workflows/
+│   └── keepalive-supabase.yml       # GitHub Actions Cron tự động ping Supabase mỗi 3 ngày miễn phí
 ├── nginx/
-│   └── oracle-cloud-vod.conf        # File cấu hình Nginx chuẩn chạy trên Oracle Cloud VPS
+│   └── oracle-cloud-vod.conf        # Cấu hình Nginx Oracle VPS (MP4 Range 206 + auth_request bảo mật PUT/DELETE)
 │
 ├── public/
 │   └── robots.txt                   # Chặn toàn bộ web crawler và robot tìm kiếm (Disallow: /)
 │
 ├── supabase/
-│   └── schema.sql                   # Toàn bộ script SQL: Khởi tạo bảng, RLS, Indexes và Seed data
+│   ├── schema.sql                   # Toàn bộ script SQL: Khởi tạo bảng, Auth RBAC RLS, RPC, Indexes
+│   └── auth_migration.sql           # Script Migration nâng cấp Auth (Username/Password) & VPS Guard cho DB đã có sẵn
 │
 └── src/
     ├── main.tsx                     # Điểm khởi chạy React 19 root
@@ -106,7 +111,7 @@ film-streaming-vmh/
     │   │   └── powerpoint/          # Bộ giao diện Microsoft PowerPoint (PowerPointThemeHome, Editor, Ribbon, Thumbnails...)
     │   │
     │   └── ui/
-    │       ├── AdminDevPortal.tsx   # Trang Quản trị Kỹ thuật (Dev Portal) có mã PIN và icon con mắt xem mã
+    │       ├── AdminDevPortal.tsx   # Trang Quản trị Kỹ thuật: Đăng nhập Username/Password, Đổi/Quên MK, Upload có JWT
     │       ├── Header.tsx           # Thanh điều hướng phía trên (Logo thương hiệu, Tìm kiếm mở rộng)
     │       ├── HomeBentoGrid.tsx    # Lưới video Bento Grid, feed Yêu thích, Lịch sử xem dạng hàng
     │       ├── MobileBottomNav.tsx  # Thanh điều hướng đáy màn hình tối ưu cho Smartphone
@@ -120,6 +125,7 @@ film-streaming-vmh/
     │   └── mockVideos.ts            # Dữ liệu video mẫu kèm phụ đề test khi chạy không cần Supabase
     │
     ├── lib/
+    │   ├── auth.ts                  # Xác thực Username/Password qua Supabase Auth, Đổi MK, Quên MK qua Email & JWT
     │   ├── progress.ts              # Quản lý tiến độ xem phim, lưu trữ LocalStorage, bookmark mốc giờ
     │   ├── supabase.ts              # Data Access Layer: CRUD Videos, Topics, Favorites, Watch History, Tối ưu API
     │   └── topics.ts                # Quản lý danh mục chủ đề dự phòng trên LocalStorage
@@ -223,9 +229,12 @@ film-streaming-vmh/
 ---
 
 ### 4. Trang Quản trị Kỹ thuật (Admin Dev Portal)
-* **Truy cập bảo mật bằng mã PIN & Icon con mắt tiện ích:**
-  * Bảo vệ kỹ thuật với mã PIN (`admin2026` hoặc biến môi trường `VITE_ADMIN_PASSCODE`).
-  * **Icon con mắt xem / ẩn mã PIN (`Eye` / `EyeOff`):** Cho phép người dùng bấm chuyển đổi để nhìn rõ mã PIN vừa gõ hoặc ẩn về dạng chấm tròn bảo mật.
+* **Xác thực Username + Password qua Supabase Auth (Không hardcode ở FE):**
+  * Loại bỏ hoàn toàn mã PIN hardcode ở Frontend. Quản trị viên đăng nhập bằng **Username** (hoặc Email) + **Mật khẩu** (có icon con mắt xem/ẩn mật khẩu).
+  * Tài khoản được quản lý trực tiếp trong **Supabase Auth** kết hợp bảng `public.admin_users(email, username)` và Row Level Security (RLS) trên bảng `videos` và `topics`.
+  * **Đổi mật khẩu trực tiếp:** Xác minh mật khẩu cũ trước khi cập nhật mật khẩu mới ngay trong Admin Portal.
+  * **Quên mật khẩu qua Email cấu hình:** Bấm *"Quên mật khẩu?"* → nhập Username → Supabase tự động gửi liên kết đặt lại mật khẩu 1 lần về hộp thư email đã cấu hình; bấm vào link sẽ mở thẳng giao diện *"Đặt Lại Mật Khẩu Mới"*.
+  * **Bảo mật Upload/Delete lên Oracle Cloud VPS:** Trình duyệt tự động đính kèm header `Authorization: Bearer <Supabase JWT>` vào các lệnh `PUT` / `DELETE`, máy chủ Nginx trên VPS xác thực quyền Admin qua `auth_request` trước khi ghi hoặc xóa file vật lý.
 * **Tải phim trực tiếp lên Oracle Cloud VPS (Direct HTTP PUT):**
   * Hỗ trợ chọn video trực tiếp từ máy tính; trình duyệt sẽ gửi lệnh HTTP PUT thẳng lên máy chủ Nginx trên Oracle VPS.
   * Hiển thị thanh tiến trình phần trăm (%), tốc độ truyền tải thực tế (MB/s) và dung lượng đã gửi.
@@ -325,15 +334,29 @@ Sau khi tải lên, video có thể phát ngay lập tức qua URL dạng:
 
 ---
 
-### Bước 2: Cấu hình Cơ sở dữ liệu trên Supabase
+### Bước 2: Cấu hình Cơ sở dữ liệu & Tài khoản Quản trị (Username + Password) trên Supabase
 
 1. Đăng ký/Đăng nhập tài khoản tại [supabase.com](https://supabase.com) và bấm **New Project**.
 2. Đặt tên dự án (ví dụ: `film-streaming-db`), chọn Database Password và chọn Region gần nhất (ví dụ: `Singapore - ap-southeast-1`).
-3. Sau khi dự án khởi tạo xong:
+3. Khởi tạo/Nâng cấp cơ sở dữ liệu:
    * Vào mục **SQL Editor** ở thanh menu bên trái.
-   * Mở file `supabase/schema.sql` trong mã nguồn dự án này, copy toàn bộ nội dung và dán vào SQL Editor.
-   * Bấm nút **RUN**.
-4. Lấy thông tin kết nối API:
+   * **Nếu cài mới:** chạy file `supabase/schema.sql`. **Nếu đã có sẵn bảng dữ liệu:** chạy file `supabase/auth_migration.sql`.
+4. Tạo tài khoản Quản trị (không hardcode ở FE) & bật khôi phục mật khẩu qua Email:
+   * Vào **Authentication** → **Sign In / Providers** → Tắt **Allow new users to sign up** (để người ngoài không thể tự đăng ký).
+   * Vào **Authentication** → **Users** → **Add user** → **Create new user**: nhập **Email thật** (dùng để nhận link Quên mật khẩu), nhập **Password ban đầu**, tích chọn **Auto Confirm User**.
+   * Vào **SQL Editor**, map **Username** mong muốn với **Email** vừa tạo:
+     ```sql
+     insert into public.admin_users (email, username, role, note)
+     values ('your-email@gmail.com', 'admin', 'admin', 'Chủ rạp phim')
+     on conflict (email) do update set username = excluded.username;
+     ```
+   * Tại **Authentication** → **URL Configuration**:
+     * **Site URL:** `https://your-app.vercel.app`
+     * **Redirect URLs:** thêm `https://your-app.vercel.app/**` và `http://localhost:3000/**` (bắt buộc để link Quên mật khẩu chuyển hướng đúng về trang đặt mật khẩu mới).
+5. Chống đóng băng Supabase Free Tier sau 7 ngày không hoạt động:
+   * **Cách 1 (UptimeRobot):** Tạo monitor HTTP(s) trỏ thẳng vào `https://your-app.vercel.app/api/keepalive` (chu kỳ 12h hoặc 24h) thay vì trỏ vào trang chủ SPA.
+   * **Cách 2 (GitHub Actions miễn phí):** Trong Repo GitHub → **Settings** → **Secrets and variables** → **Actions**, thêm 2 secret `VITE_SUPABASE_URL` và `VITE_SUPABASE_ANON_KEY`. Workflow `.github/workflows/keepalive-supabase.yml` sẽ tự động ping PostgreSQL mỗi 3 ngày 1 lần.
+6. Lấy thông tin kết nối API:
    * Vào **Project Settings** (biểu tượng bánh răng) -> **Data API**.
    * Sao chép 2 giá trị:
      * **Project URL** (ví dụ: `https://xyzcompany.supabase.co`)
@@ -350,7 +373,6 @@ Sau khi tải lên, video có thể phát ngay lập tức qua URL dạng:
    * `VITE_SUPABASE_URL`: Project URL lấy ở Bước 2.
    * `VITE_SUPABASE_ANON_KEY`: Khóa `anon` lấy ở Bước 2.
    * `VITE_ORACLE_VOD_BASE_URL`: (Tùy chọn) Domain OCI VPS của bạn (ví dụ: `https://vod.yourcompany.vn` hoặc `https://158.101.153.49.sslip.io`).
-   * `VITE_ADMIN_PASSCODE`: (Tùy chọn) Đổi mã PIN quản trị viên (Mặc định: `admin2026`).
 5. Bấm nút **Deploy**.
 6. Dự án đã có sẵn file `vercel.json`, Vercel sẽ tự động:
    * Thiết lập SPA rewrites (`/(.*)` -> `/index.html`) để khi F5 tải lại trang không bị lỗi 404.
@@ -406,7 +428,6 @@ npm run preview
 | `VITE_SUPABASE_URL` | Có | `https://xyz.supabase.co` | Endpoint kết nối REST API của dự án Supabase PostgreSQL. |
 | `VITE_SUPABASE_ANON_KEY` | Có | `eyJhbGciOi...` | Khóa Public/Anon JWT dùng để truy vấn bảng dữ liệu có RLS. |
 | `VITE_ORACLE_VOD_BASE_URL` | Không | `https://158.101.153.49.sslip.io` | Đường dẫn máy chủ Oracle VPS để upload và phát trực tiếp video. |
-| `VITE_ADMIN_PASSCODE` | Không | `admin2026` | Mã PIN mở khóa giao diện Dev Portal (Mặc định: `admin2026`). |
 
 ---
 

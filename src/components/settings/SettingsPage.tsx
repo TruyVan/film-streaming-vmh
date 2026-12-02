@@ -14,8 +14,12 @@ import {
   Trash2,
   HardDrive,
   Smartphone,
+  ShieldCheck,
+  LogOut,
+  UserCheck,
 } from 'lucide-react';
 import { ThemeMode, UITheme, Video } from '../../types/video';
+import type { AuthUser } from '../../lib/auth';
 import { AdminDevPortal } from '../ui/AdminDevPortal';
 import { toast } from 'react-toastify';
 
@@ -30,6 +34,14 @@ interface SettingsPageProps {
   videos: Video[];
   customTopics: string[];
   isLoading?: boolean;
+  authUser: AuthUser | null;
+  isAdmin: boolean;
+  adminUsername?: string | null;
+  authLoading: boolean;
+  needsAdminSetup?: boolean;
+  isPasswordRecovery?: boolean;
+  onClearPasswordRecovery?: () => void;
+  onSignOut: () => Promise<void> | void;
   onVideoAdded: (video: Video) => void;
   onVideoUpdated: (video: Video) => void;
   onAddTopic?: (topic: string) => Promise<void> | void;
@@ -49,6 +61,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   videos,
   customTopics,
   isLoading = false,
+  authUser,
+  isAdmin,
+  adminUsername = null,
+  authLoading,
+  needsAdminSetup = false,
+  isPasswordRecovery = false,
+  onClearPasswordRecovery,
+  onSignOut,
   onVideoAdded,
   onVideoUpdated,
   onAddTopic,
@@ -212,9 +232,79 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 3. CONTENT AREA */}
       <div className="flex-1 w-full">
-        {/* TAB 1: CÀI ĐẶT CHUNG (Bao gồm Đổi Theme, Sáng/Tối, Cache, Stats) */}
+        {/* TAB 1: CÀI ĐẶT CHUNG (Bao gồm Tài khoản Google, Đổi Theme, Sáng/Tối, Cache, Stats) */}
         {activeSubTab === 'general' && (
           <div className="max-w-4xl mx-auto px-4 sm:px-8 py-8 space-y-6 animate-in fade-in duration-150">
+            {/* 0. Tài Khoản Quản Trị (Supabase Auth) */}
+            <div
+              className={`p-6 rounded-2xl border space-y-4 transition-colors ${
+                isLight ? 'bg-white border-slate-200 shadow-xs' : 'bg-[#141418] border-white/10'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold flex items-center gap-2">
+                    <UserCheck className="w-4 h-4 text-emerald-500" />
+                    <span>Tài Khoản Quản Trị (Supabase Auth)</span>
+                  </h3>
+                  <p className={`text-xs ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
+                    Đăng nhập bằng Username & Mật khẩu qua Supabase Auth, hỗ trợ đổi mật khẩu và khôi phục qua Email.
+                  </p>
+                </div>
+
+                {authUser ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onSignOut();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold cursor-pointer transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Đăng xuất</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => handleTabClick('admin')}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer transition-colors inline-flex items-center gap-2 shadow-2xs disabled:opacity-60"
+                  >
+                    <Key className="w-3.5 h-3.5" />
+                    <span>Đăng nhập Quản trị</span>
+                  </button>
+                )}
+              </div>
+
+              {authUser && (
+                <div
+                  className={`p-3.5 rounded-xl border flex items-center gap-3 ${
+                    isLight ? 'bg-slate-50 border-slate-200' : 'bg-white/[0.03] border-white/10'
+                  }`}
+                >
+                  <div className="w-10 h-10 rounded-full bg-emerald-500/20 text-emerald-500 font-bold flex items-center justify-center shrink-0">
+                    {(adminUsername || authUser.name).charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold truncate">{adminUsername || authUser.name}</span>
+                      {isAdmin ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>Quản trị viên</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-zinc-300 text-[10px] font-semibold">
+                          Thành viên
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs opacity-65 font-mono truncate">{authUser.email}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* 1. Lựa chọn Giao Diện Hiển Thị */}
             <div
               className={`p-6 rounded-2xl border space-y-4 transition-colors ${
@@ -474,6 +564,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               customTopics={customTopics}
               isLoading={isLoading}
               hideHeader={true}
+              authUser={authUser}
+              isAdmin={isAdmin}
+              adminUsername={adminUsername}
+              authLoading={authLoading}
+              needsAdminSetup={needsAdminSetup}
+              isPasswordRecovery={isPasswordRecovery}
+              onClearPasswordRecovery={onClearPasswordRecovery}
+              onSignOut={onSignOut}
               onVideoAdded={onVideoAdded}
               onVideoUpdated={onVideoUpdated}
               onAddTopic={onAddTopic}
