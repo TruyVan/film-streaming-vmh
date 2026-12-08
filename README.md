@@ -79,8 +79,6 @@ film-streaming-vmh/
 │
 ├── api/
 │   └── keepalive.ts                 # Vercel Serverless Endpoint giữ Supabase Free Tier không bị đóng băng
-├── .github/workflows/
-│   └── keepalive-supabase.yml       # GitHub Actions Cron tự động ping Supabase mỗi 3 ngày miễn phí
 ├── nginx/
 │   └── oracle-cloud-vod.conf        # Cấu hình Nginx Oracle VPS (MP4 Range 206 + auth_request bảo mật PUT/DELETE)
 │
@@ -354,8 +352,7 @@ Sau khi tải lên, video có thể phát ngay lập tức qua URL dạng:
      * **Site URL:** `https://your-app.vercel.app`
      * **Redirect URLs:** thêm `https://your-app.vercel.app/**` và `http://localhost:3000/**` (bắt buộc để link Quên mật khẩu chuyển hướng đúng về trang đặt mật khẩu mới).
 5. Chống đóng băng Supabase Free Tier sau 7 ngày không hoạt động:
-   * **Cách 1 (UptimeRobot):** Tạo monitor HTTP(s) trỏ thẳng vào `https://your-app.vercel.app/api/keepalive` (chu kỳ 12h hoặc 24h) thay vì trỏ vào trang chủ SPA.
-   * **Cách 2 (GitHub Actions miễn phí):** Trong Repo GitHub → **Settings** → **Secrets and variables** → **Actions**, thêm 2 secret `VITE_SUPABASE_URL` và `VITE_SUPABASE_ANON_KEY`. Workflow `.github/workflows/keepalive-supabase.yml` sẽ tự động ping PostgreSQL mỗi 3 ngày 1 lần.
+   * Tạo monitor HTTP(s) trên **UptimeRobot** trỏ thẳng vào `https://your-app.vercel.app/api/keepalive` (endpoint này thực thi `SELECT id FROM videos LIMIT 1` để reset bộ đếm 7 ngày của Supabase).
 6. Lấy thông tin kết nối API:
    * Vào **Project Settings** (biểu tượng bánh răng) -> **Data API**.
    * Sao chép 2 giá trị:
