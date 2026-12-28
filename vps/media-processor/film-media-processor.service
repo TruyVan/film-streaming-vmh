@@ -1,0 +1,23 @@
+[Unit]
+Description=Film Streaming MKV to MP4 Media Processor
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/film-media-processor
+ExecStart=/usr/bin/node /opt/film-media-processor/server.mjs
+Restart=always
+RestartSec=3
+
+Environment=MEDIA_PORT=4100
+Environment=MEDIA_HOST=127.0.0.1
+Environment=MEDIA_ROOT=/var/www/cinema
+Environment=PUBLIC_BASE_URL=https://158.101.153.49.sslip.io
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

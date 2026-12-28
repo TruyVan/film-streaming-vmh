@@ -55,6 +55,16 @@ import {
   fetchVideoDetails,
   fetchAdminVideoSubtitleCounts,
 } from '../../lib/supabase';
+import {
+  cancelMediaJob,
+  fetchMediaJobStatus,
+  inspectMediaFile,
+  MediaInspectResult,
+  MediaJobStatus,
+  StartConvertPayload,
+  startMediaConvert,
+} from '../../lib/mediaProcessor';
+import { MkvConvertPanel } from './MkvConvertPanel';
 
 interface AdminDevPortalProps {
   themeMode: ThemeMode;
@@ -226,6 +236,14 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
   const [uploadSpeed, setUploadSpeed] = useState<string>('');
   const [uploadStatusText, setUploadStatusText] = useState<string>('');
   const activeXhrRef = useRef<XMLHttpRequest | null>(null);
+
+  // MKV -> MP4 Inspection & Conversion States (chạy trực tiếp trên VPS qua ffmpeg/ffprobe)
+  const [mkvFilename, setMkvFilename] = useState<string | null>(null);
+  const [mkvInspecting, setMkvInspecting] = useState<boolean>(false);
+  const [mkvInspectError, setMkvInspectError] = useState<string | null>(null);
+  const [mkvInspectResult, setMkvInspectResult] = useState<MediaInspectResult | null>(null);
+  const [mkvJob, setMkvJob] = useState<MediaJobStatus | null>(null);
+  const mkvPollRef = useRef<number | null>(null);
 
   // Form EDIT
   const [editingVideoId, setEditingVideoId] = useState<string>('');
@@ -609,11 +627,120 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
     };
   };
 
+  const stopMkvPolling = () => {
+    if (mkvPollRef.current !== null) {
+      window.clearInterval(mkvPollRef.current);
+      mkvPollRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopMkvPolling();
+    };
+  }, []);
+
+  const resetMkvStates = () => {
+    stopMkvPolling();
+    setMkvFilename(null);
+    setMkvInspecting(false);
+    setMkvInspectError(null);
+    setMkvInspectResult(null);
+    setMkvJob(null);
+  };
+
+  const runMkvInspect = async (filename: string) => {
+    setMkvFilename(filename);
+    setMkvInspecting(true);
+    setMkvInspectError(null);
+    setMkvInspectResult(null);
+    setMkvJob(null);
+    try {
+      const result = await inspectMediaFile(VOD_BASE_URL, filename);
+      setMkvInspectResult(result);
+      if (result.durationFormatted && result.durationFormatted !== '00:00:00') {
+        setAddDuration(result.durationFormatted);
+      }
+      toast.info(
+        `Đã đọc xong MKV: ${result.audio.length} track âm thanh, ${result.subtitles.length} phụ đề nhúng.`
+      );
+    } catch (err: any) {
+      setMkvInspectError(err?.message || 'Không thể phân tích file MKV trên VPS.');
+    } finally {
+      setMkvInspecting(false);
+    }
+  };
+
+  const handleStartMkvConvert = async (payload: StartConvertPayload) => {
+    stopMkvPolling();
+    setMkvInspectError(null);
+    try {
+      const started = await startMediaConvert(VOD_BASE_URL, payload);
+      setMkvJob(started);
+
+      mkvPollRef.current = window.setInterval(async () => {
+        try {
+          const status = await fetchMediaJobStatus(VOD_BASE_URL, started.jobId);
+          setMkvJob(status);
+
+          if (status.status === 'completed') {
+            stopMkvPolling();
+            setAddVideoUrl(status.outputUrl);
+            if (status.duration) setAddDuration(status.duration);
+            if (status.thumbnailUrl) setAddThumbnailUrl(status.thumbnailUrl);
+            if (status.subtitles && status.subtitles.length > 0) {
+              setAddSubtitles((prev) => {
+                const existingUrls = new Set(prev.map((s) => s.url));
+                const next = [...prev];
+                for (const sub of status.subtitles) {
+                  if (!existingUrls.has(sub.url)) {
+                    next.push(sub);
+                  }
+                }
+                return next;
+              });
+            }
+            if (status.outputFilename) {
+              setUploadedVideoFile({
+                name: status.outputFilename,
+                sizeMB: status.outputSizeMB ? String(status.outputSizeMB) : uploadedVideoFile?.sizeMB || '',
+              });
+            }
+            toast.success(
+              `Đã chuyển đổi "${status.outputFilename}" sang MP4 thành công!`
+            );
+          } else if (status.status === 'failed' || status.status === 'cancelled') {
+            stopMkvPolling();
+            if (status.status === 'failed') {
+              toast.error(status.error || 'Chuyển đổi MKV sang MP4 thất bại!');
+            }
+          }
+        } catch (pollErr: any) {
+          stopMkvPolling();
+          toast.error(pollErr?.message || 'Mất kết nối khi theo dõi tiến trình chuyển đổi.');
+        }
+      }, 1500);
+    } catch (err: any) {
+      toast.error(err?.message || 'Không thể bắt đầu chuyển đổi MKV.');
+    }
+  };
+
+  const handleCancelMkvJob = async () => {
+    if (!mkvJob) return;
+    stopMkvPolling();
+    await cancelMediaJob(VOD_BASE_URL, mkvJob.jobId);
+    setMkvJob((prev) => (prev ? { ...prev, status: 'cancelled', stageLabel: 'Đã hủy chuyển đổi' } : null));
+    toast.info('Đã gửi lệnh hủy chuyển đổi.');
+  };
+
   const handleVideoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    resetMkvStates();
     setActiveVideoFile(file);
+
+    const isMkv = file.name.toLowerCase().endsWith('.mkv') || file.type === 'video/x-matroska';
 
     const cleanName = file.name
       .normalize('NFD')
@@ -625,8 +752,13 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
       setAddTitle(file.name.replace(/\.[^/.]+$/, '').replace(/_/g, ' '));
     }
 
-    autoDetectVideoDuration(file);
-    generateThumbnailFromVideo(file);
+    // Trình duyệt không đọc ổn định metadata/thumbnail của file MKV -> VPS ffprobe/ffmpeg sẽ xử lý
+    if (!isMkv) {
+      autoDetectVideoDuration(file);
+      generateThumbnailFromVideo(file);
+    } else {
+      setAddVideoUrl('');
+    }
 
     const sizeInMB = (file.size / (1024 * 1024)).toFixed(1);
     setUploadedVideoFile({ name: cleanName, sizeMB: sizeInMB });
@@ -656,10 +788,16 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        setAddVideoUrl(targetUrl);
         setUploadProgress(100);
-        setUploadStatusText('Upload thành công 100%!');
-        toast.success(`Đã nạp phim "${cleanName}" lên VPS thành công!`);
+        if (isMkv) {
+          setUploadStatusText('Đã tải file MKV lên VPS — đang quét track...');
+          toast.success(`Đã nạp "${cleanName}" lên VPS. Đang phân tích audio & phụ đề...`);
+          runMkvInspect(cleanName);
+        } else {
+          setAddVideoUrl(targetUrl);
+          setUploadStatusText('Upload thành công 100%!');
+          toast.success(`Đã nạp phim "${cleanName}" lên VPS thành công!`);
+        }
       } else if (xhr.status === 401 || xhr.status === 403) {
         toast.error(`VPS từ chối upload (HTTP ${xhr.status}): Phiên quản trị không hợp lệ hoặc đã hết hạn!`);
         setUploadProgress(null);
@@ -791,6 +929,10 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
       activeXhrRef.current.abort();
       activeXhrRef.current = null;
     }
+    if (mkvJob?.status === 'running') {
+      cancelMediaJob(VOD_BASE_URL, mkvJob.jobId);
+    }
+    resetMkvStates();
     setUploadProgress(null);
     setUploadedVideoFile(null);
     setAddVideoUrl('');
@@ -980,6 +1122,7 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
       setAddCategory('');
       setInlineNewCategory('');
       setActiveVideoFile(null);
+      resetMkvStates();
       // Sau khi upload/thêm phim thành công: Quay trở lại danh sách phim
       setActiveTab('list');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2421,14 +2564,14 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                     {uploadProgress === null && !uploadedVideoFile ? (
                       <div className="text-center py-4">
                         <Upload className="w-8 h-8 text-rose-500 mx-auto mb-2" />
-                        <h3 className="text-sm font-bold mb-1">Kéo thả hoặc Chọn file Phim (.mp4)</h3>
+                        <h3 className="text-sm font-bold mb-1">Kéo thả hoặc Chọn file Phim (.mp4 / .mkv)</h3>
                         <p className={`text-xs mb-4 ${isLight ? 'text-slate-500' : 'text-zinc-400'}`}>
-                          Tự động tải lên VPS, đo thời lượng và chụp ảnh bìa từ video.
+                          Hỗ trợ tự động tải lên VPS, đọc audio đa ngôn ngữ / phụ đề nhúng từ MKV và chuyển đổi sang MP4 chuẩn trình duyệt.
                         </p>
                         <label className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer shadow-md">
                           <Film className="w-4 h-4" />
-                          <span>Chọn file video</span>
-                          <input type="file" accept="video/mp4" onChange={handleVideoFileSelected} className="hidden" />
+                          <span>Chọn file video (.mp4 / .mkv)</span>
+                          <input type="file" accept="video/mp4,.mkv,video/x-matroska" onChange={handleVideoFileSelected} className="hidden" />
                         </label>
                       </div>
                     ) : (
@@ -2458,6 +2601,20 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                             style={{ width: `${uploadProgress || 100}%` }}
                           />
                         </div>
+
+                        {(mkvInspecting || mkvInspectError || mkvInspectResult || mkvJob) && (
+                          <MkvConvertPanel
+                            isLight={isLight}
+                            inspecting={mkvInspecting}
+                            inspectError={mkvInspectError}
+                            inspectResult={mkvInspectResult}
+                            job={mkvJob}
+                            onRetryInspect={() => mkvFilename && runMkvInspect(mkvFilename)}
+                            onStartConvert={handleStartMkvConvert}
+                            onCancelJob={handleCancelMkvJob}
+                            onReset={handleCancelUpload}
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -2675,13 +2832,20 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                   <div className="flex justify-end gap-3 pt-2">
                     <button
                       type="submit"
-                      disabled={isSubmitting || !addVideoUrl.trim() || (uploadProgress !== null && uploadProgress < 100)}
+                      disabled={
+                        isSubmitting ||
+                        !addVideoUrl.trim() ||
+                        (uploadProgress !== null && uploadProgress < 100) ||
+                        mkvJob?.status === 'running'
+                      }
                       className="px-6 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer shadow-md disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {isSubmitting
                         ? 'Đang lưu vào Supabase...'
+                        : mkvJob?.status === 'running'
+                        ? 'Đang chuyển đổi MKV sang MP4...'
                         : !addVideoUrl.trim()
-                        ? 'Chờ tải phim xong...'
+                        ? 'Chờ tải / chuyển đổi phim xong...'
                         : 'Lưu phim'}
                     </button>
                   </div>
