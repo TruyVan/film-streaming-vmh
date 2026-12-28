@@ -47,6 +47,24 @@ export function parseDurationToSeconds(duration?: string | number | null): numbe
   return 0;
 }
 
+/**
+ * Chống gọi trùng lặp HTTP request đang bay (In-Flight Request Deduplication).
+ * Nếu nhiều nơi/effect cùng gọi 1 API đồng thời, tất cả sẽ dùng chung 1 Promise duy nhất
+ * để giảm tải một nửa cho Supabase mà không làm chậm UI hay thay đổi dữ liệu.
+ */
+const inFlightRequests = new Map<string, Promise<any>>();
+
+function dedupeRequest<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  const existing = inFlightRequests.get(key);
+  if (existing) return existing as Promise<T>;
+
+  const promise = fetcher().finally(() => {
+    inFlightRequests.delete(key);
+  });
+  inFlightRequests.set(key, promise);
+  return promise;
+}
+
 // (SQL Schema đầy đủ và Migration Google Auth nằm tại `supabase/schema.sql` và `supabase/auth_migration.sql`)
 
 // =========================================================================
@@ -116,28 +134,30 @@ export async function fetchVideos(): Promise<{
   videos: Video[];
   source: 'supabase';
 }> {
-  try {
-    const { data, error } = await supabase
-      .from('videos')
-      .select('id, title, thumbnail_url, duration, event_date, tags, sort_order, deleted_at, created_at, updated_at')
-      .order('created_at', { ascending: false });
+  return dedupeRequest('videos:list', async () => {
+    try {
+      const { data, error } = await supabase
+        .from('videos')
+        .select('id, title, thumbnail_url, duration, event_date, tags, sort_order, deleted_at, created_at, updated_at')
+        .order('created_at', { ascending: false });
 
-    if (error) {
-      console.error('Lỗi khi truy vấn videos từ Supabase:', error.message);
+      if (error) {
+        console.error('Lỗi khi truy vấn videos từ Supabase:', error.message);
+        return { videos: getCachedVideos(), source: 'supabase' };
+      }
+
+      const loadedVideos = (data as Video[]) || [];
+      setCachedVideos(loadedVideos);
+
+      return {
+        videos: loadedVideos,
+        source: 'supabase',
+      };
+    } catch (err: any) {
+      console.error('Lỗi kết nối Supabase:', err.message);
       return { videos: getCachedVideos(), source: 'supabase' };
     }
-
-    const loadedVideos = (data as Video[]) || [];
-    setCachedVideos(loadedVideos);
-
-    return {
-      videos: loadedVideos,
-      source: 'supabase',
-    };
-  } catch (err: any) {
-    console.error('Lỗi kết nối Supabase:', err.message);
-    return { videos: getCachedVideos(), source: 'supabase' };
-  }
+  });
 }
 
 /**
@@ -477,17 +497,19 @@ export async function hardDeleteVideoRecord(id: string): Promise<void> {
 // =========================================================================
 
 export async function fetchTopicsDb(): Promise<string[]> {
-  try {
-    const { data, error } = await supabase
-      .from('topics')
-      .select('name')
-      .order('created_at', { ascending: true });
+  return dedupeRequest('topics:list', async () => {
+    try {
+      const { data, error } = await supabase
+        .from('topics')
+        .select('name')
+        .order('created_at', { ascending: true });
 
-    if (error || !data) return [];
-    return data.map((t) => t.name);
-  } catch {
-    return [];
-  }
+      if (error || !data) return [];
+      return data.map((t) => t.name);
+    } catch {
+      return [];
+    }
+  });
 }
 
 export async function addTopicDb(name: string): Promise<void> {
@@ -561,28 +583,31 @@ export async function renameTopicDb(oldName: string, newName: string): Promise<v
 
 export async function fetchFavoritesDb(userId?: string | null): Promise<string[]> {
   if (!isSupabaseConnected) return [];
-  try {
-    let query = supabase.from('favorites').select('video_id');
-    if (userId) {
-      query = query.eq('user_id', userId);
-    } else {
-      query = query.is('user_id', null);
+  const key = `favorites:${userId || 'anon'}`;
+  return dedupeRequest(key, async () => {
+    try {
+      let query = supabase.from('favorites').select('video_id');
+      if (userId) {
+        query = query.eq('user_id', userId);
+      } else {
+        query = query.is('user_id', null);
+      }
+
+      let { data, error } = await query;
+
+      // Fallback tương thích ngược nếu bảng favorites chưa có cột user_id
+      if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+        const fallback = await supabase.from('favorites').select('video_id');
+        data = fallback.data;
+        error = fallback.error;
+      }
+
+      if (error || !data) return [];
+      return data.map((f) => f.video_id);
+    } catch {
+      return [];
     }
-
-    let { data, error } = await query;
-
-    // Fallback tương thích ngược nếu bảng favorites chưa có cột user_id
-    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
-      const fallback = await supabase.from('favorites').select('video_id');
-      data = fallback.data;
-      error = fallback.error;
-    }
-
-    if (error || !data) return [];
-    return data.map((f) => f.video_id);
-  } catch {
-    return [];
-  }
+  });
 }
 
 export async function toggleFavoriteDb(
@@ -622,43 +647,46 @@ export async function toggleFavoriteDb(
 
 export async function fetchWatchHistoryDb(userId?: string | null): Promise<WatchHistoryItem[]> {
   if (!isSupabaseConnected) return [];
-  try {
-    let query = supabase
-      .from('watch_history')
-      .select('id, video_id, watched_seconds, duration, watched_at')
-      .order('watched_at', { ascending: false })
-      .limit(100);
-
-    if (userId) {
-      query = query.eq('user_id', userId);
-    } else {
-      query = query.is('user_id', null);
-    }
-
-    let { data, error } = await query;
-
-    if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
-      const fallback = await supabase
+  const key = `watch_history:${userId || 'anon'}`;
+  return dedupeRequest(key, async () => {
+    try {
+      let query = supabase
         .from('watch_history')
         .select('id, video_id, watched_seconds, duration, watched_at')
         .order('watched_at', { ascending: false })
         .limit(100);
-      data = fallback.data;
-      error = fallback.error;
+
+      if (userId) {
+        query = query.eq('user_id', userId);
+      } else {
+        query = query.is('user_id', null);
+      }
+
+      let { data, error } = await query;
+
+      if (error && (error.code === '42703' || String(error.message).includes('user_id'))) {
+        const fallback = await supabase
+          .from('watch_history')
+          .select('id, video_id, watched_seconds, duration, watched_at')
+          .order('watched_at', { ascending: false })
+          .limit(100);
+        data = fallback.data;
+        error = fallback.error;
+      }
+
+      if (error || !data) return [];
+
+      return data.map((h) => ({
+        id: h.id,
+        videoId: h.video_id,
+        lastPosition: h.watched_seconds ?? 0,
+        duration: parseDurationToSeconds(h.duration),
+        lastWatchedAt: new Date(h.watched_at).getTime(),
+      }));
+    } catch {
+      return [];
     }
-
-    if (error || !data) return [];
-
-    return data.map((h) => ({
-      id: h.id,
-      videoId: h.video_id,
-      lastPosition: h.watched_seconds ?? 0,
-      duration: parseDurationToSeconds(h.duration),
-      lastWatchedAt: new Date(h.watched_at).getTime(),
-    }));
-  } catch {
-    return [];
-  }
+  });
 }
 
 export async function createWatchSessionDb(

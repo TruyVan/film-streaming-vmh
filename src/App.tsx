@@ -132,11 +132,20 @@ export default function App() {
   const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
 
+  const lastVerifiedUserKeyRef = React.useRef<string | null>(null);
+  const lastSyncedUserKeyRef = React.useRef<string | null>(null);
+
   useEffect(() => {
     let isMounted = true;
 
     const verifyUserRole = async (user: AuthUser | null) => {
       if (!isMounted) return;
+      const userKey = user ? `${user.id}:${user.email}` : 'anon';
+      if (lastVerifiedUserKeyRef.current === userKey) {
+        return;
+      }
+      lastVerifiedUserKeyRef.current = userKey;
+
       setAuthUser(user);
       if (!user) {
         setIsAdmin(false);
@@ -159,6 +168,10 @@ export default function App() {
         setIsPasswordRecovery(true);
         setCurrentPage('settings');
         setSettingsSubTab('admin');
+      }
+      if (event === 'SIGNED_OUT') {
+        lastVerifiedUserKeyRef.current = null;
+        lastSyncedUserKeyRef.current = null;
       }
       verifyUserRole(user);
     });
@@ -364,11 +377,15 @@ export default function App() {
     };
   }, []);
 
-  // Tự động đồng bộ Yêu thích & Lịch sử xem theo tài khoản Google đang đăng nhập (hoặc chế độ khách)
+  // Tự động đồng bộ Yêu thích & Lịch sử xem theo tài khoản đang đăng nhập (mỗi session chỉ gọi 1 lần)
   useEffect(() => {
     if (authLoading) return;
-    let isMounted = true;
     const uid = authUser?.id || null;
+    const syncKey = uid || 'anon';
+    if (lastSyncedUserKeyRef.current === syncKey) return;
+    lastSyncedUserKeyRef.current = syncKey;
+
+    let isMounted = true;
 
     Promise.all([fetchFavoritesDb(uid), fetchWatchHistoryDb(uid)]).then(
       ([favs, history]) => {
@@ -384,6 +401,7 @@ export default function App() {
   }, [authUser?.id, authLoading]);
 
   const loadedDetailIdsRef = React.useRef<Set<string>>(new Set());
+  const inFlightDetailIdsRef = React.useRef<Set<string>>(new Set());
 
   // Khi đang xem một bộ phim, tải ngay phụ đề và chi tiết (video_url, description, subtitles) nếu chưa có
   useEffect(() => {
@@ -395,15 +413,24 @@ export default function App() {
     const hasSubtitles = (current.subtitles && current.subtitles.length > 0) || Boolean(current.subtitle_url);
     const isMissingData = !current.video_url || !current.description || !hasSubtitles;
 
-    if (isMissingData && !loadedDetailIdsRef.current.has(currentVideoId)) {
-      fetchVideoDetails(currentVideoId).then((details) => {
-        if (details) {
-          loadedDetailIdsRef.current.add(currentVideoId);
-          setVideos((prev) =>
-            prev.map((v) => (v.id === currentVideoId ? { ...v, ...details } : v))
-          );
-        }
-      });
+    if (
+      isMissingData &&
+      !loadedDetailIdsRef.current.has(currentVideoId) &&
+      !inFlightDetailIdsRef.current.has(currentVideoId)
+    ) {
+      inFlightDetailIdsRef.current.add(currentVideoId);
+      fetchVideoDetails(currentVideoId)
+        .then((details) => {
+          if (details) {
+            loadedDetailIdsRef.current.add(currentVideoId);
+            setVideos((prev) =>
+              prev.map((v) => (v.id === currentVideoId ? { ...v, ...details } : v))
+            );
+          }
+        })
+        .finally(() => {
+          inFlightDetailIdsRef.current.delete(currentVideoId);
+        });
     }
   }, [currentPage, currentVideoId, videos]);
 
