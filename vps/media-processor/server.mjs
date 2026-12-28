@@ -433,6 +433,10 @@ async function runConversionJob(job, options, info, inputPath, publicBase) {
 
     if (shouldCopyVideo) {
       ffArgs.push('-c:v', 'copy');
+      // Gắn tag hvc1 nếu remux nguyên gốc HEVC/x265 vào MP4 để Safari/iOS/macOS nhận diện chuẩn
+      if (videoInfo?.codec === 'hevc' || videoInfo?.codec === 'h265') {
+        ffArgs.push('-tag:v', 'hvc1');
+      }
     } else {
       ffArgs.push(
         '-c:v',
