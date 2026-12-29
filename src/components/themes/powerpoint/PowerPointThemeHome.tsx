@@ -58,8 +58,34 @@ export const PowerPointThemeHome: React.FC<PowerPointThemeHomeProps> = ({
   onOpenEditor,
 }) => {
   const [activeNav, setActiveNav] = useState<'home' | 'categories' | 'favorites'>('home');
+  const [catQuery, setCatQuery] = useState('');
+  const [showAllCats, setShowAllCats] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(25);
 
   const isDark = themeMode === 'dark';
+
+  const categoryCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const v of videos) {
+      if (v.deleted_at) continue;
+      for (const tag of v.tags || []) {
+        const k = tag.toLowerCase();
+        map[k] = (map[k] || 0) + 1;
+      }
+    }
+    return map;
+  }, [videos]);
+
+  const filteredTopics = useMemo(() => {
+    const q = catQuery.trim().toLowerCase();
+    if (!q) return customTopics;
+    return customTopics.filter((t) => t.toLowerCase().includes(q));
+  }, [customTopics, catQuery]);
+
+  const visibleTopics =
+    showAllCats || activeNav === 'categories' || catQuery.trim()
+      ? filteredTopics
+      : filteredTopics.slice(0, 11);
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -249,14 +275,39 @@ export const PowerPointThemeHome: React.FC<PowerPointThemeHomeProps> = ({
 
           {/* New Presentation Series Cards (Phân loại phim) */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-bold uppercase tracking-wider text-orange-500 flex items-center gap-1.5">
                 <Layers className="w-4 h-4" />
-                <span>Các bộ phim theo phân loại:</span>
+                <span>Các bộ phim theo phân loại ({customTopics.length}):</span>
               </h2>
+
+              <div className="flex items-center gap-2">
+                {customTopics.length > 6 && (
+                  <input
+                    type="text"
+                    value={catQuery}
+                    onChange={(e) => setCatQuery(e.target.value)}
+                    placeholder="Lọc phân loại..."
+                    className={`w-40 sm:w-48 px-2.5 py-1 rounded text-[11px] border focus:outline-none ${
+                      isDark
+                        ? 'bg-[#2B2B2B] border-[#3D3D3D] text-[#E1DFDD] focus:border-[#D83B01]'
+                        : 'bg-white border-[#D2D0CE] text-[#323130] focus:border-[#D83B01]'
+                    }`}
+                  />
+                )}
+                {customTopics.length > 11 && activeNav !== 'categories' && !catQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllCats((prev) => !prev)}
+                    className="px-2.5 py-1 rounded text-[11px] font-bold bg-[#D83B01]/15 text-[#D83B01] hover:bg-[#D83B01]/25 cursor-pointer"
+                  >
+                    {showAllCats ? 'Thu gọn' : `Xem tất cả (${customTopics.length})`}
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 max-h-[380px] overflow-y-auto pr-1">
               <div
                 onClick={() => onCategoryChange('ALL')}
                 className={`p-3 rounded-lg border flex flex-col justify-between aspect-video cursor-pointer transition-all ${
@@ -272,18 +323,17 @@ export const PowerPointThemeHome: React.FC<PowerPointThemeHomeProps> = ({
                   <PlusSquare className="w-3.5 h-3.5 text-[#D83B01]" />
                 </div>
                 <div className="font-bold text-xs truncate">Tất cả phim</div>
-                <div className="text-[10px] opacity-60 font-mono">{videos.length} tập</div>
+                <div className="text-[10px] opacity-60 font-mono">{videos.filter((v) => !v.deleted_at).length} tập</div>
               </div>
 
-              {customTopics.map((topic) => {
+              {visibleTopics.map((topic) => {
                 const isSelected = activeCategory.toLowerCase() === topic.toLowerCase();
-                const count = videos.filter(
-                  (v) => !v.deleted_at && (v.tags || []).some((t) => t.toLowerCase() === topic.toLowerCase())
-                ).length;
+                const count = categoryCounts[topic.toLowerCase()] || 0;
 
                 return (
                   <div
                     key={topic}
+                    title={topic}
                     onClick={() => onCategoryChange(topic)}
                     className={`p-3 rounded-lg border flex flex-col justify-between aspect-video cursor-pointer transition-all ${
                       isSelected
@@ -351,7 +401,7 @@ export const PowerPointThemeHome: React.FC<PowerPointThemeHomeProps> = ({
                 }`}
               >
                 <div className="divide-y divide-current/10">
-                  {filteredList.map((video) => {
+                  {filteredList.slice(0, visibleCount).map((video) => {
                     const isFav = favoriteIds.includes(video.id);
                     const prog = progressMap[video.id];
 
@@ -387,8 +437,8 @@ export const PowerPointThemeHome: React.FC<PowerPointThemeHomeProps> = ({
                             <h3 className="text-xs sm:text-sm font-bold truncate group-hover:text-orange-500 transition-colors">
                               {video.title}
                             </h3>
-                            <div className="flex items-center gap-2 text-[11px] opacity-65 font-mono">
-                              <span className="px-1.5 py-0.2 rounded bg-orange-500/15 text-orange-400 font-semibold font-mono">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] opacity-65 font-mono">
+                              <span className="px-1.5 py-0.2 rounded bg-orange-500/15 text-orange-400 font-semibold font-mono truncate max-w-[180px]">
                                 {video.tags?.[0] || 'Phim'}
                               </span>
                               <span>{formatVietnameseDate(video.event_date)}</span>
@@ -424,6 +474,17 @@ export const PowerPointThemeHome: React.FC<PowerPointThemeHomeProps> = ({
                     );
                   })}
                 </div>
+                {filteredList.length > visibleCount && (
+                  <div className="p-3 border-t border-current/10 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + 25)}
+                      className="px-4 py-1.5 rounded bg-[#D83B01]/15 hover:bg-[#D83B01]/25 text-[#D83B01] text-xs font-bold cursor-pointer"
+                    >
+                      Xem thêm ({filteredList.length - visibleCount} tập còn lại)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

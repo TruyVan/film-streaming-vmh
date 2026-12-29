@@ -65,6 +65,7 @@ import {
   startMediaConvert,
 } from '../../lib/mediaProcessor';
 import { MkvConvertPanel } from './MkvConvertPanel';
+import { CategoryPicker } from './CategoryPicker';
 
 interface AdminDevPortalProps {
   themeMode: ThemeMode;
@@ -259,10 +260,12 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
 
   // Quản lý Phân Loại & Kéo Thả Thứ Tự Phim (Tab categories)
   const [newCategoryName, setNewCategoryName] = useState<string>('');
+  const [categorySearchQuery, setCategorySearchQuery] = useState<string>('');
   const [selectedCatForOrder, setSelectedCatForOrder] = useState<string>('');
   const [categoryVideosOrder, setCategoryVideosOrder] = useState<Video[]>([]);
   const [isSavingOrder, setIsSavingOrder] = useState<boolean>(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [adminCategoryFilter, setAdminCategoryFilter] = useState<string>('ALL');
 
   // Sửa tên phân loại
   const [editingCatName, setEditingCatName] = useState<string | null>(null);
@@ -287,6 +290,22 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
     const deletedTime = new Date(v.deleted_at).getTime();
     return now - deletedTime <= thirtyDaysMs;
   });
+
+  const categoryCountsMap = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const cat of customTopics) {
+      map[cat] = activeVideos.filter((v) =>
+        (v.tags || []).some((t) => t.toLowerCase() === cat.toLowerCase())
+      ).length;
+    }
+    return map;
+  }, [customTopics, activeVideos]);
+
+  const filteredAdminCategories = React.useMemo(() => {
+    const q = categorySearchQuery.trim().toLowerCase();
+    if (!q) return customTopics;
+    return customTopics.filter((c) => c.toLowerCase().includes(q));
+  }, [customTopics, categorySearchQuery]);
 
   const currentDisplayList = listFilter === 'active' ? activeVideos : trashedVideos;
 
@@ -2092,6 +2111,14 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
             {/* TAB 1: DANH SÁCH PHIM (CÓ TÌM KIẾM & PHÂN TRANG LOCAL) */}
             {activeTab === 'list' && (() => {
               const searchedList = currentDisplayList.filter((v) => {
+                if (
+                  adminCategoryFilter !== 'ALL' &&
+                  !(v.tags || []).some(
+                    (t) => t.toLowerCase() === adminCategoryFilter.toLowerCase()
+                  )
+                ) {
+                  return false;
+                }
                 const q = adminSearchQuery.trim().toLowerCase();
                 if (!q) return true;
                 const inTitle = v.title.toLowerCase().includes(q);
@@ -2182,6 +2209,27 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                           </button>
                         )}
                       </div>
+
+                      <select
+                        value={adminCategoryFilter}
+                        onChange={(e) => {
+                          setAdminCategoryFilter(e.target.value);
+                          setListCurrentPage(1);
+                        }}
+                        aria-label="Lọc theo phân loại"
+                        className={`max-w-[200px] px-3 py-1.5 rounded-xl border text-xs font-semibold focus:outline-none transition-colors cursor-pointer ${
+                          isLight
+                            ? 'bg-slate-50 border-slate-300 text-slate-800 focus:border-rose-500'
+                            : 'bg-[#18181c] border-white/15 text-zinc-200 focus:border-rose-500'
+                        }`}
+                      >
+                        <option value="ALL">Tất cả phân loại ({customTopics.length})</option>
+                        {customTopics.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat} ({categoryCountsMap[cat] || 0})
+                          </option>
+                        ))}
+                      </select>
 
                       {/* Nút sửa ảnh bìa tối giản */}
                       <button
@@ -2755,61 +2803,22 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-2 items-center">
-                      {customTopics.map((topic) => {
-                        const isSelected = addCategory.toLowerCase() === topic.toLowerCase();
-                        return (
-                          <button
-                            key={topic}
-                            type="button"
-                            onClick={() => {
-                              setAddCategory(topic);
-                              setInlineNewCategory('');
-                            }}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer select-none ${
-                              isSelected
-                                ? 'bg-rose-600 text-white shadow-sm ring-2 ring-rose-400/50'
-                                : isLight
-                                ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200'
-                                : 'bg-white/10 hover:bg-white/15 text-zinc-300'
-                            }`}
-                          >
-                            {isSelected ? '✓ ' : ''}
-                            {topic}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Tạo nhanh phân loại mới nếu chưa có */}
-                    <div className="flex items-center gap-2 pt-1">
-                      <input
-                        type="text"
-                        value={inlineNewCategory}
-                        onChange={(e) => setInlineNewCategory(e.target.value)}
-                        placeholder="+ Hoặc nhập phân loại mới (VD: Stranger Things Mùa 1)..."
-                        className={`flex-1 max-w-md px-3.5 py-2 rounded-xl border text-xs focus:outline-none transition-colors ${
-                          isLight
-                            ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
-                            : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
-                        }`}
-                      />
-                      {inlineNewCategory.trim() && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const clean = inlineNewCategory.trim();
-                            if (clean) {
-                              setAddCategory(clean);
-                              toast.info(`Đã chọn phân loại mới: "${clean}"`);
-                            }
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer hover:bg-rose-500"
-                        >
-                          Chọn phân loại này
-                        </button>
-                      )}
-                    </div>
+                    <CategoryPicker
+                      isLight={isLight}
+                      categories={customTopics}
+                      value={addCategory}
+                      onChange={(cat) => {
+                        setAddCategory(cat);
+                        setInlineNewCategory('');
+                      }}
+                      placeholder="Chọn hoặc tìm nhanh phân loại phim..."
+                      allowCreate={true}
+                      onCreateNew={(clean) => {
+                        setInlineNewCategory(clean);
+                        toast.info(`Đã chọn phân loại mới: "${clean}"`);
+                      }}
+                      countsMap={categoryCountsMap}
+                    />
                   </div>
 
                   {/* Mô tả */}
@@ -3012,28 +3021,15 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap gap-2">
-                      {customTopics.map((topic) => {
-                        const isSelected = editCategory.toLowerCase() === topic.toLowerCase();
-                        return (
-                          <button
-                            key={topic}
-                            type="button"
-                            onClick={() => setEditCategory(topic)}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer select-none ${
-                              isSelected
-                                ? 'bg-rose-600 text-white shadow-xs ring-2 ring-rose-400/50'
-                                : isLight
-                                ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
-                                : 'bg-white/10 hover:bg-white/15 text-zinc-300'
-                            }`}
-                          >
-                            {isSelected ? '✓ ' : ''}
-                            {topic}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <CategoryPicker
+                      isLight={isLight}
+                      categories={customTopics}
+                      value={editCategory}
+                      onChange={(cat) => setEditCategory(cat)}
+                      placeholder="Chọn hoặc tìm nhanh phân loại phim..."
+                      allowCreate={true}
+                      countsMap={categoryCountsMap}
+                    />
                   </div>
 
                   <div className="space-y-2">
@@ -3117,13 +3113,41 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                     </form>
                   </div>
 
-                  {/* Danh sách thẻ phân loại tinh gọn */}
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400">
-                      Danh sách phân loại ({customTopics.length}) — Bấm vào để chọn & sắp xếp các tập:
-                    </label>
+                  {/* Danh sách thẻ phân loại tinh gọn (có ô tìm kiếm & cuộn cố định chiều cao) */}
+                  <div className="space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400">
+                        Danh sách phân loại ({filteredAdminCategories.length}/{customTopics.length}) — Bấm vào để chọn &amp; sắp xếp các tập:
+                      </label>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                      {customTopics.length > 6 && (
+                        <div className="relative w-full sm:w-64">
+                          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={categorySearchQuery}
+                            onChange={(e) => setCategorySearchQuery(e.target.value)}
+                            placeholder="Tìm nhanh phân loại..."
+                            className={`w-full pl-8 pr-7 py-1.5 rounded-xl border text-xs focus:outline-none transition-colors ${
+                              isLight
+                                ? 'bg-slate-50 border-slate-300 text-slate-900 focus:border-rose-500'
+                                : 'bg-[#1a1a20] border-white/15 text-white focus:border-rose-500'
+                            }`}
+                          />
+                          {categorySearchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setCategorySearchQuery('')}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-rose-500 text-xs cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="max-h-[340px] overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
                       {isLoading ? (
                         Array.from({ length: 6 }).map((_, i) => (
                           <div
@@ -3139,15 +3163,15 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                             <div className={`w-12 h-5 rounded-full ${isLight ? 'bg-slate-200' : 'bg-white/10'}`} />
                           </div>
                         ))
-                      ) : customTopics.length === 0 ? (
+                      ) : filteredAdminCategories.length === 0 ? (
                         <div className={`col-span-full text-center py-6 text-xs ${isLight ? 'text-slate-400' : 'text-zinc-500'}`}>
-                          Chưa có phân loại nào. Hãy nhập tên phân loại mới ở trên và bấm &quot;Thêm&quot;.
+                          {customTopics.length === 0
+                            ? 'Chưa có phân loại nào. Hãy nhập tên phân loại mới ở trên và bấm "Thêm".'
+                            : `Không tìm thấy phân loại khớp với "${categorySearchQuery}".`}
                         </div>
                       ) : (
-                        customTopics.map((cat) => {
-                        const count = videos.filter(
-                          (v) => !v.deleted_at && (v.tags || []).some((t) => t.toLowerCase() === cat.toLowerCase())
-                        ).length;
+                        filteredAdminCategories.map((cat) => {
+                        const count = categoryCountsMap[cat] || 0;
                         const isSelected = selectedCatForOrder.toLowerCase() === cat.toLowerCase();
                         const isEditingThis = editingCatName?.toLowerCase() === cat.toLowerCase();
 
@@ -3316,7 +3340,7 @@ export const AdminDevPortal: React.FC<AdminDevPortalProps> = ({
                         Chưa có bộ phim nào thuộc phân loại &quot;{selectedCatForOrder || 'này'}&quot;.
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
                         {categoryVideosOrder.map((film, index) => (
                           <div
                             key={film.id}

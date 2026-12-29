@@ -177,16 +177,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
-              <Settings className="w-4 h-4" />
-            </div>
-            <h1 className="text-sm sm:text-base font-bold">Cài Đặt Hệ Thống</h1>
-          </div>
-        </div>
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
+                    <Settings className="w-4 h-4" />
+                  </div>
+                  <h1 className="text-sm sm:text-base font-bold truncate">Cài Đặt Hệ Thống</h1>
+                </div>
+              </div>
 
-        {/* Header phải để trống tối giản */}
-        <div className="w-9" />
+              <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono opacity-70">
+                <span className="hidden sm:inline px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10">
+                  {videos.filter((v) => !v.deleted_at).length} phim
+                </span>
+                <span className="hidden sm:inline px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10">
+                  {customTopics.length} phân loại
+                </span>
+              </div>
       </header>
 
       {/* 2. SUB-NAVIGATION TABS: Tinh gọn chỉ còn 2 tab, sửa lỗi hover biến mất chữ ở giao diện sáng */}

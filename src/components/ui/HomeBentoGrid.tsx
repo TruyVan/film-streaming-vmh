@@ -8,6 +8,11 @@ import {
   MoreVertical,
   Share2,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  LayoutGrid,
+  Search,
+  X,
 } from 'lucide-react';
 import {
   PlaylistTab,
@@ -202,6 +207,82 @@ export const HomeBentoGrid: React.FC<HomeBentoGridProps> = ({
   const [copiedShareId, setCopiedShareId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  // Category chips scroll & "All categories" popover
+  const chipsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [isCatPopoverOpen, setIsCatPopoverOpen] = useState(false);
+  const [catPopoverQuery, setCatPopoverQuery] = useState('');
+  const catPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  // Incremental rendering ("Xem thêm") để DOM luôn nhẹ khi số lượng phim tăng lên hàng trăm tập
+  const INITIAL_VISIBLE_VIDEOS = 24;
+  const LOAD_MORE_STEP = 24;
+  const [visibleVideoCount, setVisibleVideoCount] = useState(INITIAL_VISIBLE_VIDEOS);
+
+  useEffect(() => {
+    setVisibleVideoCount(INITIAL_VISIBLE_VIDEOS);
+  }, [activeCategory, playlistTab, searchQuery]);
+
+  const updateChipsScrollState = () => {
+    const el = chipsScrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+
+  useEffect(() => {
+    updateChipsScrollState();
+    window.addEventListener('resize', updateChipsScrollState);
+    return () => window.removeEventListener('resize', updateChipsScrollState);
+  }, [customTopics, playlistTab]);
+
+  useEffect(() => {
+    const handleClickOutsideCat = (e: MouseEvent) => {
+      if (catPopoverRef.current && !catPopoverRef.current.contains(e.target as Node)) {
+        setIsCatPopoverOpen(false);
+      }
+    };
+    const handleEscCat = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsCatPopoverOpen(false);
+    };
+    if (isCatPopoverOpen) {
+      document.addEventListener('mousedown', handleClickOutsideCat);
+      document.addEventListener('keydown', handleEscCat);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutsideCat);
+      document.removeEventListener('keydown', handleEscCat);
+    };
+  }, [isCatPopoverOpen]);
+
+  const scrollChipsBy = (offset: number) => {
+    chipsScrollRef.current?.scrollBy({ left: offset, behavior: 'smooth' });
+  };
+
+  const filteredPopoverTopics = React.useMemo(() => {
+    const q = catPopoverQuery.trim().toLowerCase();
+    if (!q) return customTopics;
+    return customTopics.filter((t) => t.toLowerCase().includes(q));
+  }, [customTopics, catPopoverQuery]);
+
+  const categoryCounts = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const v of allVideos) {
+      if (v.deleted_at) continue;
+      for (const tag of v.tags || []) {
+        const key = tag.toLowerCase();
+        map[key] = (map[key] || 0) + 1;
+      }
+    }
+    return map;
+  }, [allVideos]);
+
+  const visibleGridVideos = React.useMemo(
+    () => videos.slice(0, visibleVideoCount),
+    [videos, visibleVideoCount]
+  );
+
   // Close 3-dots menu on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -258,59 +339,206 @@ export const HomeBentoGrid: React.FC<HomeBentoGridProps> = ({
       {/* YOUTUBE STICKY FILTER CHIPS BAR (Chỉ hiển thị ở Trang chủ Tất cả Video) */}
       {playlistTab === 'all' && (
         <div
-          className={`sticky top-14 z-30 px-3 sm:px-6 py-2.5 flex items-center gap-2 overflow-x-auto border-b transition-colors ${
+          className={`sticky top-14 z-30 px-3 sm:px-6 py-2.5 flex items-center gap-2 border-b transition-colors ${
             isLight
               ? 'bg-[#FAF7F9]/95 border-slate-200/80'
               : 'bg-[#0f0f0f]/95 border-white/[0.06]'
           } backdrop-blur-md`}
-          style={{ WebkitOverflowScrolling: 'touch' }}
         >
-          {/* Chip "Tất cả" */}
-          <button
-            type="button"
-            onClick={() => {
-              onPlaylistTabChange('all');
-              onCategoryChange('ALL');
-            }}
-            className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              activeCategory === 'ALL'
-                ? isLight
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-white text-slate-950'
-                : isLight
-                ? 'bg-slate-200/80 hover:bg-slate-300 text-slate-800'
-                : 'bg-[#272727] hover:bg-[#3f3f3f] text-zinc-200'
-            }`}
-          >
-            Tất cả
-          </button>
+          {canScrollLeft && (
+            <button
+              type="button"
+              onClick={() => scrollChipsBy(-280)}
+              aria-label="Cuộn phân loại sang trái"
+              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border transition-colors ${
+                isLight
+                  ? 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700 shadow-xs'
+                  : 'bg-[#1a1a1f] border-white/10 hover:bg-white/15 text-zinc-200'
+              }`}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
 
-          {/* Dynamic Topic Chips from User Configuration */}
-          {customTopics.map((topic) => {
-            const isSelected =
-              activeCategory.toLowerCase() === topic.toLowerCase();
-            return (
+          <div
+            ref={chipsScrollRef}
+            onScroll={updateChipsScrollState}
+            className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                onPlaylistTabChange('all');
+                onCategoryChange('ALL');
+              }}
+              className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeCategory === 'ALL'
+                  ? isLight
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white text-slate-950'
+                  : isLight
+                  ? 'bg-slate-200/80 hover:bg-slate-300 text-slate-800'
+                  : 'bg-[#272727] hover:bg-[#3f3f3f] text-zinc-200'
+              }`}
+            >
+              Tất cả
+            </button>
+
+            {customTopics.map((topic) => {
+              const isSelected =
+                activeCategory.toLowerCase() === topic.toLowerCase();
+              return (
+                <button
+                  key={topic}
+                  type="button"
+                  onClick={() => {
+                    onPlaylistTabChange('all');
+                    onCategoryChange(topic);
+                  }}
+                  title={topic}
+                  className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 max-w-[200px] truncate ${
+                    isSelected
+                      ? isLight
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-white text-slate-950'
+                      : isLight
+                      ? 'bg-slate-200/80 hover:bg-slate-300 text-slate-800'
+                      : 'bg-[#272727] hover:bg-[#3f3f3f] text-zinc-200'
+                  }`}
+                >
+                  {topic}
+                </button>
+              );
+            })}
+          </div>
+
+          {canScrollRight && (
+            <button
+              type="button"
+              onClick={() => scrollChipsBy(280)}
+              aria-label="Cuộn phân loại sang phải"
+              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer border transition-colors ${
+                isLight
+                  ? 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700 shadow-xs'
+                  : 'bg-[#1a1a1f] border-white/10 hover:bg-white/15 text-zinc-200'
+              }`}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          )}
+
+          {customTopics.length > 6 && (
+            <div ref={catPopoverRef} className="relative shrink-0">
               <button
-                key={topic}
                 type="button"
-                onClick={() => {
-                  onPlaylistTabChange('all');
-                  onCategoryChange(topic);
-                }}
-                className={`h-8 px-3.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  isSelected
-                    ? isLight
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white text-slate-950'
+                onClick={() => setIsCatPopoverOpen((prev) => !prev)}
+                title="Xem & tìm nhanh tất cả phân loại"
+                className={`h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  isCatPopoverOpen
+                    ? 'border-rose-500 bg-rose-500/10 text-rose-500'
                     : isLight
-                    ? 'bg-slate-200/80 hover:bg-slate-300 text-slate-800'
-                    : 'bg-[#272727] hover:bg-[#3f3f3f] text-zinc-200'
+                    ? 'bg-white border-slate-300 hover:bg-slate-100 text-slate-800'
+                    : 'bg-[#1f1f24] border-white/15 hover:bg-white/10 text-zinc-200'
                 }`}
               >
-                {topic}
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline font-mono">{customTopics.length}</span>
               </button>
-            );
-          })}
+
+              {isCatPopoverOpen && (
+                <div
+                  className={`absolute right-0 top-10 z-50 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border shadow-2xl overflow-hidden ${
+                    isLight
+                      ? 'bg-white border-slate-200 text-slate-900'
+                      : 'bg-[#18181d] border-white/15 text-zinc-100'
+                  }`}
+                >
+                  <div
+                    className={`p-2.5 border-b flex items-center gap-2 ${
+                      isLight ? 'border-slate-200 bg-slate-50' : 'border-white/10 bg-white/[0.03]'
+                    }`}
+                  >
+                    <Search className="w-3.5 h-3.5 opacity-50 shrink-0 ml-1" />
+                    <input
+                      type="text"
+                      value={catPopoverQuery}
+                      onChange={(e) => setCatPopoverQuery(e.target.value)}
+                      placeholder="Tìm nhanh phân loại..."
+                      autoFocus
+                      className="flex-1 bg-transparent text-xs focus:outline-none py-0.5"
+                    />
+                    {catPopoverQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setCatPopoverQuery('')}
+                        className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5 opacity-60" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPlaylistTabChange('all');
+                        onCategoryChange('ALL');
+                        setIsCatPopoverOpen(false);
+                        setCatPopoverQuery('');
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg text-xs flex items-center justify-between cursor-pointer ${
+                        activeCategory === 'ALL'
+                          ? 'bg-rose-600 text-white font-bold'
+                          : isLight
+                          ? 'hover:bg-slate-100'
+                          : 'hover:bg-white/10'
+                      }`}
+                    >
+                      <span>Tất cả phim</span>
+                      <span className="font-mono text-[10px] opacity-80">
+                        {allVideos.filter((v) => !v.deleted_at).length}
+                      </span>
+                    </button>
+
+                    {filteredPopoverTopics.length === 0 ? (
+                      <div className="py-5 text-center text-xs opacity-55">
+                        Không tìm thấy phân loại nào.
+                      </div>
+                    ) : (
+                      filteredPopoverTopics.map((topic) => {
+                        const isSelected = activeCategory.toLowerCase() === topic.toLowerCase();
+                        const count = categoryCounts[topic.toLowerCase()] || 0;
+                        return (
+                          <button
+                            key={topic}
+                            type="button"
+                            onClick={() => {
+                              onPlaylistTabChange('all');
+                              onCategoryChange(topic);
+                              setIsCatPopoverOpen(false);
+                              setCatPopoverQuery('');
+                            }}
+                            className={`w-full px-3 py-2 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer text-left ${
+                              isSelected
+                                ? 'bg-rose-600 text-white font-bold'
+                                : isLight
+                                ? 'hover:bg-slate-100'
+                                : 'hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="truncate">{topic}</span>
+                            <span className="font-mono text-[10px] opacity-75 shrink-0">{count}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -614,8 +842,9 @@ export const HomeBentoGrid: React.FC<HomeBentoGridProps> = ({
               </button>
             </div>
           ) : (
+            <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-6 sm:gap-y-8">
-              {videos.map((video) => {
+              {visibleGridVideos.map((video) => {
                 const isFav = favoriteIds.includes(video.id);
                 const prog = progressMap[video.id];
                 const progressPercent =
@@ -729,6 +958,22 @@ export const HomeBentoGrid: React.FC<HomeBentoGridProps> = ({
                 );
               })}
             </div>
+            {videos.length > visibleVideoCount && (
+              <div className="pt-8 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleVideoCount((prev) => prev + LOAD_MORE_STEP)}
+                  className={`px-6 py-2.5 rounded-full text-xs font-bold border transition-colors cursor-pointer shadow-xs ${
+                    isLight
+                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                      : 'bg-[#1a1a1f] hover:bg-white/10 border-white/15 text-zinc-100'
+                  }`}
+                >
+                  Xem thêm phim ({videos.length - visibleVideoCount} còn lại)
+                </button>
+              </div>
+            )}
+            </>
           )
         )}
       </div>

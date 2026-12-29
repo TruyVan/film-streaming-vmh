@@ -76,6 +76,9 @@ export const CanvaThemeHome: React.FC<CanvaThemeHomeProps> = ({
 }) => {
   const [activeNav, setActiveNav] = useState('home');
   const [clickedBtn, setClickedBtn] = useState<string | null>(null);
+  const [showAllCategories, setShowAllCategories] = useState(false);
+  const [catQuery, setCatQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(24);
 
   const isDark = themeMode === 'dark';
 
@@ -84,6 +87,29 @@ export const CanvaThemeHome: React.FC<CanvaThemeHomeProps> = ({
     setTimeout(() => setClickedBtn(null), 180);
     if (cb) cb();
   };
+
+  const categoryCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const v of videos) {
+      if (v.deleted_at) continue;
+      for (const tag of v.tags || []) {
+        const k = tag.toLowerCase();
+        map[k] = (map[k] || 0) + 1;
+      }
+    }
+    return map;
+  }, [videos]);
+
+  const filteredTopics = useMemo(() => {
+    const q = catQuery.trim().toLowerCase();
+    if (!q) return customTopics;
+    return customTopics.filter((t) => t.toLowerCase().includes(q));
+  }, [customTopics, catQuery]);
+
+  const visibleTopics =
+    showAllCategories || catQuery.trim()
+      ? filteredTopics
+      : filteredTopics.slice(0, 8);
 
   const filteredList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -283,46 +309,77 @@ export const CanvaThemeHome: React.FC<CanvaThemeHomeProps> = ({
               </div>
             </div>
 
-            {/* Category Chips Bar */}
-            <div className="flex items-center gap-2 mt-5 overflow-x-auto max-w-full pb-1 no-scrollbar">
-              <button
-                type="button"
-                onClick={() => onCategoryChange('ALL')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${
-                  activeCategory === 'ALL'
-                    ? 'bg-gradient-to-r from-[#00c4cc] to-[#7d2ae8] text-white shadow-sm'
-                    : isDark
-                    ? 'bg-white/10 hover:bg-white/15 text-zinc-300'
-                    : 'bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-200'
-                }`}
-              >
-                Tất cả ({videos.length})
-              </button>
+            {/* Category Chips Bar (giới hạn chiều rộng, tìm nhanh & mở rộng gọn gàng) */}
+            <div className="w-full max-w-4xl mt-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onCategoryChange('ALL')}
+                  className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${
+                    activeCategory === 'ALL'
+                      ? 'bg-gradient-to-r from-[#00c4cc] to-[#7d2ae8] text-white shadow-sm'
+                      : isDark
+                      ? 'bg-white/10 hover:bg-white/15 text-zinc-300'
+                      : 'bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-200'
+                  }`}
+                >
+                  Tất cả ({videos.filter((v) => !v.deleted_at).length})
+                </button>
 
-              {customTopics.map((topic) => {
-                const isSelected = activeCategory.toLowerCase() === topic.toLowerCase();
-                const count = videos.filter(
-                  (v) => !v.deleted_at && (v.tags || []).some((t) => t.toLowerCase() === topic.toLowerCase())
-                ).length;
+                {visibleTopics.map((topic) => {
+                  const isSelected = activeCategory.toLowerCase() === topic.toLowerCase();
+                  const count = categoryCounts[topic.toLowerCase()] || 0;
 
-                return (
+                  return (
+                    <button
+                      key={topic}
+                      type="button"
+                      onClick={() => onCategoryChange(topic)}
+                      title={topic}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 max-w-[200px] ${
+                        isSelected
+                          ? 'bg-gradient-to-r from-[#00c4cc] to-[#7d2ae8] text-white shadow-sm'
+                          : isDark
+                          ? 'bg-white/10 hover:bg-white/15 text-zinc-300'
+                          : 'bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-200'
+                      }`}
+                    >
+                      <span className="truncate">{topic}</span>
+                      <span className="text-[10px] opacity-75 font-mono shrink-0">({count})</span>
+                    </button>
+                  );
+                })}
+
+                {customTopics.length > 8 && !catQuery.trim() && (
                   <button
-                    key={topic}
                     type="button"
-                    onClick={() => onCategoryChange(topic)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
-                      isSelected
-                        ? 'bg-gradient-to-r from-[#00c4cc] to-[#7d2ae8] text-white shadow-sm'
-                        : isDark
-                        ? 'bg-white/10 hover:bg-white/15 text-zinc-300'
-                        : 'bg-white hover:bg-neutral-100 text-neutral-700 border border-neutral-200'
+                    onClick={() => setShowAllCategories((prev) => !prev)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer border transition-colors ${
+                      isDark
+                        ? 'bg-purple-500/15 border-purple-500/30 text-purple-300 hover:bg-purple-500/25'
+                        : 'bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100'
                     }`}
                   >
-                    <span>{topic}</span>
-                    <span className="text-[10px] opacity-75 font-mono">({count})</span>
+                    {showAllCategories ? 'Thu gọn' : `+${customTopics.length - 8} phân loại`}
                   </button>
-                );
-              })}
+                )}
+              </div>
+
+              {showAllCategories && customTopics.length > 8 && (
+                <div className="flex justify-center">
+                  <input
+                    type="text"
+                    value={catQuery}
+                    onChange={(e) => setCatQuery(e.target.value)}
+                    placeholder="Lọc nhanh phân loại..."
+                    className={`w-full max-w-xs px-3.5 py-1.5 rounded-full border text-xs focus:outline-none ${
+                      isDark
+                        ? 'bg-[#18191b] border-white/15 text-white focus:border-purple-400'
+                        : 'bg-white border-neutral-300 text-neutral-900 focus:border-purple-500'
+                    }`}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -375,8 +432,9 @@ export const CanvaThemeHome: React.FC<CanvaThemeHomeProps> = ({
               </button>
             </div>
           ) : (
+            <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-              {filteredList.map((video) => {
+              {filteredList.slice(0, visibleCount).map((video) => {
                 const isFav = favoriteIds.includes(video.id);
                 const prog = progressMap[video.id];
                 const progressPercent =
@@ -455,11 +513,11 @@ export const CanvaThemeHome: React.FC<CanvaThemeHomeProps> = ({
 
                     {/* Metadata Card Footer */}
                     <div className="p-3.5 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-400 font-mono">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-400 font-mono truncate min-w-0">
                           {video.tags?.[0] || 'Phim'}
                         </span>
-                        <span className="text-[11px] opacity-60 font-mono">
+                        <span className="text-[11px] opacity-60 font-mono shrink-0">
                           {formatVietnameseDate(video.event_date)}
                         </span>
                       </div>
@@ -478,6 +536,22 @@ export const CanvaThemeHome: React.FC<CanvaThemeHomeProps> = ({
                 );
               })}
             </div>
+            {filteredList.length > visibleCount && (
+              <div className="pt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 24)}
+                  className={`px-6 py-2 rounded-full text-xs font-bold border cursor-pointer transition-colors ${
+                    isDark
+                      ? 'bg-[#18191b] hover:bg-white/10 border-white/15 text-zinc-100'
+                      : 'bg-white hover:bg-neutral-100 border-neutral-300 text-neutral-800'
+                  }`}
+                >
+                  Xem thêm ({filteredList.length - visibleCount} phim còn lại)
+                </button>
+              </div>
+            )}
+            </>
           )}
         </div>
       </div>
