@@ -80,7 +80,13 @@ film-streaming-vmh/
 ├── api/
 │   └── keepalive.ts                 # Vercel Serverless Endpoint giữ Supabase Free Tier không bị đóng băng
 ├── nginx/
-│   └── oracle-cloud-vod.conf        # Cấu hình Nginx Oracle VPS (MP4 Range 206 + auth_request bảo mật PUT/DELETE)
+│   └── oracle-cloud-vod.conf        # Cấu hình Nginx Oracle VPS (MP4 Range 206 + auth_request bảo mật PUT/DELETE & /media-api/)
+│
+├── vps/
+│   └── media-processor/             # Dịch vụ chuyển đổi MKV -> MP4 (Node.js thuần + ffmpeg/ffprobe)
+│       ├── server.mjs               # Daemon chạy 127.0.0.1:4100 (inspect track, convert, extract .vtt, thumbnail)
+│       ├── film-media-processor.service # Systemd unit tự chạy nền 24/7
+│       └── install.sh               # Script cài đặt chuẩn hóa trên Ubuntu VPS
 │
 ├── public/
 │   └── robots.txt                   # Chặn toàn bộ web crawler và robot tìm kiếm (Disallow: /)
@@ -109,21 +115,24 @@ film-streaming-vmh/
     │   │   └── powerpoint/          # Bộ giao diện Microsoft PowerPoint (PowerPointThemeHome, Editor, Ribbon, Thumbnails...)
     │   │
     │   └── ui/
-    │       ├── AdminDevPortal.tsx   # Trang Quản trị Kỹ thuật: Đăng nhập Username/Password, Đổi/Quên MK, Upload có JWT
+    │       ├── AdminDevPortal.tsx   # Trang Quản trị Kỹ thuật: Đăng nhập Username/Password, Đổi/Quên MK, Upload MP4/MKV có JWT
+    │       ├── CategoryPicker.tsx   # Dropdown tìm kiếm, chọn & tạo nhanh phân loại hỗ trợ kho phim lớn
     │       ├── Header.tsx           # Thanh điều hướng phía trên (Logo thương hiệu, Tìm kiếm mở rộng)
-    │       ├── HomeBentoGrid.tsx    # Lưới video Bento Grid, feed Yêu thích, Lịch sử xem dạng hàng
+    │       ├── HomeBentoGrid.tsx    # Lưới video Bento Grid (Xem thêm 24 phim/đợt, popover phân loại, cuộn ngang)
+    │       ├── MkvConvertPanel.tsx  # Giao diện chọn audio đa ngôn ngữ, phụ đề nhúng & tiến trình chuyển đổi MKV -> MP4
     │       ├── MobileBottomNav.tsx  # Thanh điều hướng đáy màn hình tối ưu cho Smartphone
     │       ├── PlaylistSidebar.tsx  # Danh sách phát video liên quan (Up-Next) chuẩn YouTube
     │       ├── ThemeSwitch.tsx      # Nút chuyển Sáng/Tối Mặt trăng / Mặt trời xoay 360 độ
     │       ├── TopicManagerModal.tsx# Modal thêm/xóa danh mục chủ đề không làm mất video
     │       ├── VideoDetails.tsx     # Chi tiết phim, mô tả thu phóng mượt, bookmark khoảnh khắc
-    │       └── YouTubeSidebar.tsx   # Menu Sidebar dạng Drawer trượt và Sidebar thu gọn Desktop
+    │       └── YouTubeSidebar.tsx   # Menu Sidebar (lọc nhanh chủ đề, xem thêm/thu gọn, cuộn độc lập)
     │
     ├── data/
     │   └── mockVideos.ts            # Dữ liệu video mẫu kèm phụ đề test khi chạy không cần Supabase
     │
     ├── lib/
     │   ├── auth.ts                  # Xác thực Username/Password qua Supabase Auth, Đổi MK, Quên MK qua Email & JWT
+    │   ├── mediaProcessor.ts        # Client API giao tiếp /media-api/ trên VPS (inspect, convert, polling, cancel)
     │   ├── progress.ts              # Quản lý tiến độ xem phim, lưu trữ LocalStorage, bookmark mốc giờ
     │   ├── supabase.ts              # Data Access Layer: CRUD Videos, Topics, Favorites, Watch History, Tối ưu API
     │   └── topics.ts                # Quản lý danh mục chủ đề dự phòng trên LocalStorage
@@ -146,6 +155,7 @@ film-streaming-vmh/
     3. **Tải chi tiết tức thì khi xem phim (`fetchVideoDetails`):** Truy vấn đúng **duy nhất 1 bản ghi** theo ID chỉ trong **30 - 50ms**, video bắt đầu phát ngay lập tức.
     4. **Tải trước tập tiếp theo (Series Prefetching):** Khi đang xem Tập 1, hệ thống tự động tải ngầm trước thông tin Tập 2, giúp chuyển tập kế tiếp mượt mà trong **0ms**.
     5. **Bộ nhớ đệm Stale-While-Revalidate:** Lưu danh sách phim tinh gọn vào `localStorage` (`film_videos_cache_v2`), mở trang web lên là có phim xem ngay tức khắc mà không bị màn hình trắng hay chờ đợi.
+    6. **Chống gọi trùng lặp API (In-Flight Request Deduplication):** Gộp các request đồng thời qua `dedupeRequest()` và đồng bộ auth/yêu thích/lịch sử 1 lần cho mỗi phiên để giảm tải tối đa cho Supabase Free Tier.
 
 ---
 
@@ -209,8 +219,9 @@ film-streaming-vmh/
   * Tích hợp nút rõ ràng *"← Về trang chủ"* để người xem thuận tiện quay lại trang chủ chọn bộ phim khác.
 * **Hệ thống Routing chuẩn mực:**
   * Đồng bộ URL mượt mà bằng History API: `/?v=[video_id]` (xem video), `/tags/[slug]` (lọc theo danh mục), `/favorites` (danh sách yêu thích), `/history` (lịch sử xem), `/admin` (quản trị kỹ thuật).
-* **Bento Grid & Skeleton Loading:**
-  * Trang chủ hiển thị dạng lưới Bento Grid hiện đại; tích hợp khung xương tải trang (Skeleton) khi đang kết nối API Supabase.
+* **Bento Grid, Skeleton Loading & Tối ưu Quy Mô Lớn:**
+  * Trang chủ hiển thị dạng lưới Bento Grid hiện đại kèm khung xương tải trang (Skeleton); hỗ trợ hiển thị theo đợt (**Xem thêm**) ở cả 3 giao diện (YouTube, Canva, PowerPoint) để DOM luôn nhẹ khi kho phim tăng lớn.
+  * Thanh lọc phân loại có nút cuộn trái/phải, **popover tìm kiếm nhanh tất cả phân loại**, cắt gọn tên dài và Sidebar có ô lọc chủ đề + nút **Xem thêm / Thu gọn** tránh vỡ bố cục khi có hàng chục/hàng trăm phân loại.
 * **Lịch sử xem chi tiết (Detailed Watch History):**
   * Mỗi lần xem lại video được lưu thành một bản ghi độc lập kèm mốc thời gian chi tiết (không bị ghi đè, gộp phiên). Cho phép xóa từng mục hoặc xóa toàn bộ lịch sử.
 * **Hộp thông tin mô tả thu phóng mượt mà (Expandable Description):**
@@ -233,19 +244,22 @@ film-streaming-vmh/
   * **Đổi mật khẩu trực tiếp:** Xác minh mật khẩu cũ trước khi cập nhật mật khẩu mới ngay trong Admin Portal.
   * **Quên mật khẩu qua Email cấu hình:** Bấm *"Quên mật khẩu?"* → nhập Username → Supabase tự động gửi liên kết đặt lại mật khẩu 1 lần về hộp thư email đã cấu hình; bấm vào link sẽ mở thẳng giao diện *"Đặt Lại Mật Khẩu Mới"*.
   * **Bảo mật Upload/Delete lên Oracle Cloud VPS:** Trình duyệt tự động đính kèm header `Authorization: Bearer <Supabase JWT>` vào các lệnh `PUT` / `DELETE`, máy chủ Nginx trên VPS xác thực quyền Admin qua `auth_request` trước khi ghi hoặc xóa file vật lý.
-* **Tải phim trực tiếp lên Oracle Cloud VPS (Direct HTTP PUT):**
-  * Hỗ trợ chọn video trực tiếp từ máy tính; trình duyệt sẽ gửi lệnh HTTP PUT thẳng lên máy chủ Nginx trên Oracle VPS.
+* **Tải phim trực tiếp lên Oracle Cloud VPS (Direct HTTP PUT) & Chuyển đổi MKV → MP4:**
+  * Hỗ trợ chọn video **`.mp4` hoặc `.mkv`** trực tiếp từ máy tính; trình duyệt gửi lệnh HTTP PUT kèm Admin JWT thẳng lên máy chủ Nginx trên Oracle VPS.
   * Hiển thị thanh tiến trình phần trăm (%), tốc độ truyền tải thực tế (MB/s) và dung lượng đã gửi.
+  * Với file **`.mkv`**, dịch vụ `film-media-processor` trên VPS tự động chạy `ffprobe` để liệt kê codec video, **audio đa ngôn ngữ** (`EAC3`, `AC3`, `DTS`, `AAC`...) và **phụ đề nhúng** (`SRT`, `ASS`, `WebVTT` → tách sang file `.vtt` rời).
+  * Hỗ trợ 3 chế độ xử lý hình ảnh: **Tự động**, **Remux siêu nhanh (copy, gắn `-tag:v hvc1` cho HEVC/x265)** và **Chuyển mã H.264 `yuv420p`**. Luôn thêm `-movflags +faststart` và cho phép tự động xóa file `.mkv` gốc sau khi chuyển xong.
   * **Tự động quay về danh sách phim:** Sau khi upload hoàn tất và đăng phim thành công, hệ thống tự động làm sạch form và quay trở lại tab Danh Sách Phim.
 * **Thuật toán trích xuất ảnh bìa thông minh (Chống màn hình đen):**
   * Thay vì lấy 1 giây đầu tiên (vốn hầu hết là màn hình đen mờ intro của phim), hệ thống tự động tìm kiếm và lấy mẫu độ sáng (Luma Brightness Sampling) ở các mốc thời gian từ 20s, 35s, 50s, 75s... để trích xuất khung hình sáng và sắc nét nhất.
   * Tối ưu hóa kích thước ảnh bìa về chuẩn **480x270 JPEG 0.65** siêu nhẹ (~8KB - 12KB) giúp giảm 96% dung lượng cơ sở dữ liệu.
   * Tích hợp nút `🔄 Đổi khung hình (+25s)` cho phép admin thử ngay một khoảnh khắc khác, cùng nút `🖼️ Tải ảnh từ máy` nếu muốn dùng ảnh bìa thiết kế riêng.
-* **Cấu hình 1 Phân Loại duy nhất cho mỗi phim:**
+* **Cấu hình 1 Phân Loại duy nhất cho mỗi phim & Bộ lọc quy mô lớn:**
   * Thay vì gắn nhiều tags rời rạc, mỗi bộ phim được chỉ định **chính xác 1 Phân Loại** (như *Harry Potter*, *Stranger Things Mùa 5*, *Chúa Tể Những Chiếc Nhẫn*...).
-  * Cho phép chọn phân loại có sẵn hoặc gõ tạo nhanh phân loại mới ngay tại form thêm/sửa phim.
+  * Form Thêm/Sửa phim dùng **`CategoryPicker`** (dropdown có ô tìm kiếm, hiển thị số phim và tạo mới tại chỗ); Tab Danh Sách Phim có thêm dropdown **Lọc theo phân loại**.
 * **Quản lý Phân Loại & Sắp xếp thứ tự phim bằng Kéo Thả (Drag and Drop):**
   * Chuyển toàn bộ quyền cấu hình phân loại về tab quản trị chuyên dụng của Admin (không xuất hiện ở sidebar người dùng thông thường).
+  * Bổ sung **ô tìm nhanh phân loại** và khung cuộn cố định (`max-h-[340px]` cho danh sách phân loại, `max-h-[520px]` cho danh sách tập kéo thả) giúp giao diện luôn gọn khi số lượng phim/phân loại lớn.
   * Cho phép chọn bất kỳ phân loại nào và **kéo thả trực tiếp (HTML5 Drag & Drop)** hoặc dùng nút mũi tên `↑` / `↓` để sắp xếp các tập phim từ trên xuống dưới (Tập 1 → Tập cuối).
   * Tích hợp nút *"Sắp xếp tự động: Cũ nhất → Mới nhất"* theo ngày phát hành.
   * Lưu thứ tự phim (`sort_order`) trực tiếp vào cơ sở dữ liệu Supabase.
@@ -321,7 +335,17 @@ sudo systemctl reload nginx
 sudo certbot --nginx -d vod.yourcompany.vn
 ```
 
-#### 1.5. Cách tải video lên VPS Oracle Cloud
+#### 1.5. Cài đặt dịch vụ chuyển đổi MKV → MP4 (`film-media-processor`) trên VPS
+```bash
+# Cài git (nếu chưa có), clone repo và chạy script cài đặt chuẩn hóa
+sudo apt update && sudo apt install -y git
+git clone https://github.com/TruyVan/film-streaming-vmh.git /tmp/film-repo
+cd /tmp/film-repo/vps/media-processor
+sudo bash install.sh
+```
+> **Lưu ý hiệu năng VPS Oracle AMD Micro (1 vCPU, 1 GB RAM):** Nên tạo thêm **2 GB Swap** để tránh hết RAM khi xử lý `ffmpeg`. Với file `.mkv` chuẩn `10-bit x265`, chọn chế độ **Remux siêu nhanh (Copy video)** (đã gắn sẵn `-tag:v hvc1`) sẽ nhanh hơn rất nhiều so với transcode cả hình sang H.264.
+
+#### 1.6. Cách tải video lên VPS Oracle Cloud
 Bạn có thể tải trực tiếp qua giao diện **Admin Dev Portal** trên web, hoặc dùng `scp`/SFTP:
 ```bash
 # Tải video từ máy cá nhân lên VPS qua SCP:
