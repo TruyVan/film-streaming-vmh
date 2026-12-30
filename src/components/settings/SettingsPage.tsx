@@ -153,88 +153,75 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         isLight ? 'bg-[#FAF7F9] text-slate-900' : 'bg-[#0f0f0f] text-zinc-100'
       }`}
     >
-      {/* 1. TOP HEADER: Tinh giản, chỉ icon quay về và tiêu đề Cài Đặt Hệ Thống */}
+      {/* 1. TOP HEADER: Tối giản kiểu YouTube Studio */}
       <header
-        className={`sticky top-0 z-40 w-full h-14 px-4 sm:px-8 border-b flex items-center justify-between transition-colors backdrop-blur-md ${
+        className={`sticky top-0 z-40 w-full h-14 px-4 sm:px-6 border-b flex items-center justify-between transition-colors backdrop-blur-md ${
           isLight
-            ? 'bg-white/95 border-slate-200 shadow-xs'
-            : 'bg-[#141418]/95 border-white/[0.08]'
+            ? 'bg-white/95 border-neutral-200'
+            : 'bg-[#1f1f1f]/95 border-white/10'
         }`}
       >
-        <div className="flex items-center gap-3">
-          {/* Nút Về rạp phim: Chỉ hiển thị icon tròn gọn gàng */}
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onGoHome}
             aria-label="Về rạp phim"
             title="Về rạp phim"
-            className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+            className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
               isLight
-                ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                : 'bg-white/10 hover:bg-white/15 text-zinc-200'
+                ? 'hover:bg-neutral-100 text-neutral-700'
+                : 'hover:bg-white/10 text-neutral-300'
             }`}
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-lg bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
-                    <Settings className="w-4 h-4" />
-                  </div>
-                  <h1 className="text-sm sm:text-base font-bold truncate">Cài Đặt Hệ Thống</h1>
-                </div>
-              </div>
+          <h1 className="text-sm sm:text-base font-semibold tracking-tight truncate">
+            {activeSubTab === 'admin' ? 'Quản trị nội dung' : 'Cài đặt hệ thống'}
+          </h1>
+        </div>
 
-              <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono opacity-70">
-                <span className="hidden sm:inline px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10">
-                  {videos.filter((v) => !v.deleted_at).length} phim
-                </span>
-                <span className="hidden sm:inline px-2 py-0.5 rounded-full bg-black/5 dark:bg-white/10">
-                  {customTopics.length} phân loại
-                </span>
-              </div>
+        <div className="flex items-center gap-4 shrink-0">
+          <div className="hidden sm:flex items-center gap-2 text-xs opacity-60 font-mono">
+            <span>{videos.filter((v) => !v.deleted_at).length} phim</span>
+            <span>·</span>
+            <span>{customTopics.length} phân loại</span>
+          </div>
+
+          <nav className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleTabClick('general')}
+              className={`h-9 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'general'
+                  ? isLight
+                    ? 'bg-neutral-900 text-white'
+                    : 'bg-white text-neutral-900'
+                  : isLight
+                  ? 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900'
+                  : 'text-neutral-400 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Cài đặt chung
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabClick('admin')}
+              className={`h-9 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'admin'
+                  ? isLight
+                    ? 'bg-neutral-900 text-white'
+                    : 'bg-white text-neutral-900'
+                  : isLight
+                  ? 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900'
+                  : 'text-neutral-400 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              Quản trị phim
+            </button>
+          </nav>
+        </div>
       </header>
-
-      {/* 2. SUB-NAVIGATION TABS: Tinh gọn chỉ còn 2 tab, sửa lỗi hover biến mất chữ ở giao diện sáng */}
-      <div
-        className={`w-full px-4 sm:px-8 border-b flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0 transition-colors ${
-          isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#18181c] border-white/[0.06]'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => handleTabClick('general')}
-          className={`h-11 px-4 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-            activeSubTab === 'general'
-              ? isLight
-                ? 'border-rose-600 text-rose-600'
-                : 'border-rose-500 text-rose-400'
-              : isLight
-              ? 'border-transparent text-slate-700 hover:text-slate-950 hover:bg-slate-200/60'
-              : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5'
-          }`}
-        >
-          <Sliders className="w-4 h-4" />
-          <span>Cài Đặt Chung</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabClick('admin')}
-          className={`h-11 px-4 text-xs font-bold flex items-center gap-2 border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-            activeSubTab === 'admin'
-              ? isLight
-                ? 'border-rose-600 text-rose-600'
-                : 'border-rose-500 text-rose-400'
-              : isLight
-              ? 'border-transparent text-slate-700 hover:text-slate-950 hover:bg-slate-200/60'
-              : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5'
-          }`}
-        >
-          <Key className="w-4 h-4 text-amber-500" />
-          <span>Quản Trị Phim</span>
-        </button>
-      </div>
 
       {/* 3. CONTENT AREA */}
       <div className="flex-1 w-full">
